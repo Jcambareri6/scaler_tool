@@ -1,7 +1,7 @@
 // Plan anclado a palabras y por tramos (sin red).   npx tsx --env-file=.env scripts/tests/tramos.test.ts
 import assert from "node:assert/strict";
 import type { Phrase } from "../../src/director/phrases.js";
-import { heuristicPlan, leadOf, numberedWords, parsePlan, splitTramos, verifyPlan, wordUnits } from "../../src/director/montajista.js";
+import { heuristicPlan, leadOf, numberedWords, parsePlan, verifyPlan, wordUnits } from "../../src/director/montajista.js";
 import { getDocumentalStyle } from "../../src/lib/documentalStyles.js";
 
 // Guion sintetico: 400 s, una palabra cada 0,5 s, oraciones de 12 palabras.
@@ -15,21 +15,6 @@ const units = wordUnits(phrases);
 assert.equal(units.length, 800);
 assert.equal(units[0]!.id, "1");
 assert.equal(units[799]!.id, "800");
-
-// Tramos: gancho de ~60 s y despues ~150 s, cortados en final de oracion.
-const tramos = splitTramos(units);
-const dur = (t: { desde: number; hasta: number }) => units[t.hasta]!.end - units[t.desde]!.start;
-assert.ok(dur(tramos[0]!) <= 60 && dur(tramos[0]!) >= 36, `gancho ${dur(tramos[0]!)}`);
-assert.match(units[tramos[0]!.hasta]!.text, /\.$/, "el gancho corta en final de oracion");
-for (const t of tramos.slice(1, -1)) assert.ok(dur(t) <= 150 && dur(t) >= 90, `tramo ${dur(t)}`);
-// Cubren todo, sin huecos.
-assert.equal(tramos[0]!.desde, 0);
-assert.equal(tramos[tramos.length - 1]!.hasta, 799);
-for (let i = 1; i < tramos.length; i++) assert.equal(tramos[i]!.desde, tramos[i - 1]!.hasta + 1);
-// Un resto chico se une al anterior.
-const short = wordUnits([{ id: "p1", text: "", start: 0, end: 65, words: Array.from({ length: 130 }, (_, i) => ({ text: `x${i}`, start: i * 0.5, end: i * 0.5 + 0.4 })) }]);
-assert.equal(splitTramos(short).length, 1, "5 s de resto se unen al gancho");
-console.log(`tramos OK (${tramos.map((t) => Math.round(dur(t))).join(", ")} s)`);
 
 // Palabras numeradas: 25 por linea con su tiempo.
 const listed = numberedWords(units, 0, 49).split("\n");

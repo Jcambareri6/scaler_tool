@@ -6,7 +6,10 @@
 // Por debajo de este anio el plano es "historico" (el juez puede marcar
 // "epoca"). Antes del cine (1890) no hay metraje real: valen reconstrucciones
 // y ruinas sin nada moderno.
-export const HISTORIC_BEFORE = 1990;
+// 1980 (antes 1990): de ahi en mas se acepta material moderno de lugares que
+// siguen existiendo (San Juan, 30/11/2026: el juez rechazo aserraderos y
+// bosques actuales porque la frase decia 1983).
+export const HISTORIC_BEFORE = 1980;
 export const PRE_CINEMA_BEFORE = 1890;
 // La epoca que escribe el plan no puede caer mas de esto despues del relato.
 const PLAN_EPOCH_MAX_AHEAD = 150;
@@ -34,6 +37,25 @@ function romanToInt(roman: string): number | null {
 const BC = /^\s*(a\.?\s?\s?c\.?|antes de cristo|bc\b|b\.c\.|bce\b)/i;
 const AD = /^\s*(d\.?\s?\s?c\.?|despu[eé]s de cristo|ad\b|a\.d\.|ce\b)/i;
 
+// Decada escrita: "los años setenta", "la decada del 70", "años 70", "the 1970s".
+const DECADAS: Record<string, number> = { veinte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90 };
+const NOMBRE_DECADA = "veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa";
+const DECADA_CON_NOMBRE = new RegExp(String.raw`\b(?:a[ñn]os|d[eé]cadas?\s+de(?:l|\s+los)?)\s+(?:los\s+)?(${NOMBRE_DECADA}|[2-9]0)\b(?!\s*(?:a[ñn]os|de\s+edad))`, "i");
+// "a finales de los sesenta." (al final de la frase: "los setenta hombres" no es).
+const DECADA_SOLA = new RegExp(String.raw`\blos\s+(${NOMBRE_DECADA})\b(?=\s*(?:[,.;:]|$))`, "i");
+export function decadaOf(text: string): number | undefined {
+  const m = DECADA_CON_NOMBRE.exec(text) ?? DECADA_SOLA.exec(text);
+  // Sin siglo, es del XX; salvo que la frase diga otro ("los años veinte del siglo XIX").
+  if (m) {
+    const d = DECADAS[m[1]!.toLowerCase()] ?? Number(m[1]);
+    const roman = /\bsiglo\s+([IVXLC]+)\b/i.exec(text.slice(m.index));
+    const siglo = roman ? romanToInt(roman[1]!) : null;
+    return (siglo ? (siglo - 1) * 100 : 1900) + d;
+  }
+  const en = /\b(1[5-9]\d0|20[0-3]0)s\b/.exec(text);
+  return en ? Number(en[1]) : undefined;
+}
+
 export function isToday(text: string): boolean {
   return TODAY.test(text);
 }
@@ -48,6 +70,8 @@ export function yearOf(text: string): number | undefined {
     if (BC.test(after)) return -Number(m[1]);
     return Number(m[1]);
   }
+  const decada = decadaOf(text);
+  if (decada !== undefined) return decada;
   // 2. Anio antiguo: "anio 509", "753 a. C.", "146 BC", "79 d.C.".
   for (const m of text.matchAll(/(?<![\d.,])(\d{1,4})(?![\d.,]\d)/g)) {
     const n = Number(m[1]);
@@ -78,7 +102,7 @@ export interface ShotEpoch {
   anio?: number;
   // La frase habla de hoy: una foto actual es la correcta.
   hoy: boolean;
-  // anio < 1990: el juez puede marcar "epoca".
+  // anio < 1980: el juez puede marcar "epoca".
   historico: boolean;
   // anio < 1890: no hay metraje real; valen reconstrucciones y ruinas.
   preCine: boolean;
@@ -98,6 +122,11 @@ export const INHERIT_BACK = 4;
 // pasarela de un metro que atraviesa el desfiladero" quedo 1901 y el QA
 // rechazo tomas actuales que servian). Solo hereda el ultimo anio ya dicho.
 export const INHERIT_AHEAD = 0;
+// Cambio de epoca: la frase salta en el tiempo, o el anio dicho es un parentesis
+// lejos del relato (1944 -> "titulos desde 1715"). Ese anio no se hereda: en San
+// Juan los planos 91 a 94 (contratistas de los setenta) se juzgaron como 1715.
+export const EPOCH_JUMP = 40;
+const SALTO = /\b(durante (d[eé]cadas|siglos|a[ñn]os)|(d[eé]cadas|siglos|a[ñn]os) (despu[eé]s|m[aá]s tarde)|con el (tiempo|paso)|desde entonces|for (decades|centuries)|(decades|centuries|years) later|since then)\b/i;
 export function shotEpochs(texts: string[], planYears: (number | undefined)[] = []): ShotEpoch[] {
   const own = texts.map((t) => yearOf(t));
   const firstAfter: (number | undefined)[] = new Array(texts.length);
@@ -112,8 +141,11 @@ export function shotEpochs(texts: string[], planYears: (number | undefined)[] = 
   const out: ShotEpoch[] = [];
   let lastSaid: number | undefined;
   let lastSaidAt = -Infinity;
+  // Ultimo anio del RELATO (para medir saltos), aunque ya no se herede.
+  let relato: number | undefined;
   texts.forEach((text, i) => {
     const hoy = isToday(text);
+    if (own[i] === undefined && SALTO.test(text)) lastSaid = undefined;
     let anio: number | undefined;
     if (!hoy) {
       const plan = planYears[i];
@@ -122,9 +154,12 @@ export function shotEpochs(texts: string[], planYears: (number | undefined)[] = 
       const planOk = plan !== undefined && plan < HISTORIC_BEFORE && (story === undefined || plan - story <= PLAN_EPOCH_MAX_AHEAD);
       anio = own[i] ?? (planOk ? plan : undefined) ?? recent ?? firstAfter[i];
     }
-    if (own[i] !== undefined) {
-      lastSaid = own[i];
+    const dicho = own[i];
+    if (dicho !== undefined) {
+      const parentesis = relato !== undefined && dicho < relato - EPOCH_JUMP;
+      lastSaid = parentesis ? undefined : dicho;
       lastSaidAt = i;
+      if (!parentesis) relato = dicho;
     }
     out.push({
       ...(anio !== undefined ? { anio } : {}),

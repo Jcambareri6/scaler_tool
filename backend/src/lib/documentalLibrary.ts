@@ -17,7 +17,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { VisualCandidate } from "./documentalSources.js";
-import { rankYouTube, searchYouTubeVideos, youtubeContactSheet } from "./youtubeSource.js";
+import { rankYouTube, searchYouTubeVideos, youtubeContactSheet, youtubeQuickSheet, youtubeStoryboardSheet } from "./youtubeSource.js";
 import { frenoYoutube } from "./youtubeGuard.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import { envInt } from "./env.js";
@@ -38,6 +38,9 @@ export interface LibraryVideo {
 
 const LIB_MIN_VIDEOS = envInt("DOCUMENTAL_LIB_MIN", 12);
 const LIB_MAX_VIDEOS = envInt("DOCUMENTAL_LIB_MAX", 30);
+// Videos mas largos no entran (decision del cliente, 30/11/2026): se bajaban
+// 300 MB para sacar 16 cuadros.
+export const LIB_MAX_SECONDS = envInt("DOCUMENTAL_LIB_MAX_SECONDS", 20 * 60);
 const VIDEOS_PER_CALL = 2;
 const INDEX_PARALLEL = 4;
 
@@ -49,17 +52,18 @@ export function terms(text: string): string[] {
   return [...new Set(plain(text).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !STOP.has(w)).map(stem))];
 }
 
-const INDEX_PROMPT = (topic: string, place: string, n: number) => `Te paso ${n} hojas de 16 cuadros (4x4, en orden de tiempo: de izquierda a derecha y de arriba abajo) de videos de YouTube, para un documental sobre: ${topic}. La historia pasa en: ${place || "(sin lugar)"}.
+const INDEX_PROMPT = (topic: string, place: string, n: number) => `Te paso ${n} hojas de hasta 16 cuadros (4x4, en orden de tiempo: de izquierda a derecha y de arriba abajo) de videos de YouTube, para un documental sobre: ${topic}. La historia pasa en: ${place || "(sin lugar)"}.
 
 Para CADA video:
 - "lugar_ok": true si el video es de ESE lugar (no de otro pais o region parecida).
 - "marca": true si tiene una marca de agua de verdad (agencia de stock, logo o texto semitransparente encima, logo grande o en el centro).
 - "logo_esquina": si lo unico es un logo CHICO de canal en una esquina: "tl", "tr", "bl" o "br"; si no, null.
-- "cuadros": para CADA uno de los 16 cuadros:
+- "ficcion": true si el video es una recreacion con actores, animacion, CGI, videojuego o imagenes hechas con IA (todo o casi todo).
+- "cuadros": para CADA cuadro:
   - "ok": false si alguien mira, posa o habla a camara (vlogger, selfie, presentador), si hay texto o titulos grandes encima, si es animacion, CGI o videojuego, o si esta negro, borroso o es una pantalla de titulo. Si no, true.
   - "d": que muestra, en 4 a 10 palabras en castellano, CONCRETAS: el lugar, el objeto, la accion y el tipo de toma ("toma aerea del salar con camionetas", "locomotora oxidada en el desierto").
 
-Responde SOLO JSON: {"videos": [{"i": 1, "lugar_ok": true, "marca": false, "logo_esquina": null, "cuadros": [{"n": 1, "ok": true, "d": "..."}]}]}`;
+Responde SOLO JSON: {"videos": [{"i": 1, "lugar_ok": true, "marca": false, "ficcion": false, "logo_esquina": null, "cuadros": [{"n": 1, "ok": true, "d": "..."}]}]}`;
 
 function jsonOf(text: string): { videos?: Record<string, unknown>[] } | null {
   const a = text.indexOf("{");
@@ -81,6 +85,8 @@ export async function buildLibrary(opts: {
   topic: string;
   place: string;
   shots: number;
+  // Un video de IA o ficcion queda descartado para todo el documental.
+  onFiccion?: (videoId: string) => void;
 }): Promise<LibraryVideo[]> {
   if (frenoYoutube.abierto()) return [];
   const dir = path.join(opts.workDir, "biblioteca");
@@ -92,6 +98,7 @@ export async function buildLibrary(opts: {
   const results = await Promise.all(queries.map((q) => searchYouTubeVideos(q).catch(() => [] as VisualCandidate[])));
   const seen = new Map<string, { c: VisualCandidate; hits: number }>();
   for (const list of results) for (const c of list) {
+    if ((c.video_seconds ?? c.duration_seconds ?? 0) > LIB_MAX_SECONDS) continue;
     const e = seen.get(c.external_id);
     if (e) e.hits += 1;
     else seen.set(c.external_id, { c, hits: 1 });
@@ -104,7 +111,12 @@ export async function buildLibrary(opts: {
 
   // 2. Una hoja de 16 cuadros por video, una sola vez.
   const sheets = await mapWithConcurrency(picked, 6, async (c, k) => {
-    const sheet = await youtubeContactSheet(c, dir, `lib-${k}`).catch(() => null);
+    // Hoja por pedazos (storyboard) -> los 3 cuadros publicos. La completa baja
+    // el video entero: solo si se pide.
+    const sheet =
+      process.env.DOCUMENTAL_LIB_HOJA === "completa"
+        ? await youtubeContactSheet(c, dir, `lib-${k}`).catch(() => null)
+        : (await youtubeStoryboardSheet(c, dir, `lib-${k}`).catch(() => null)) ?? (await youtubeQuickSheet(c, dir, `lib-${k}`).catch(() => null));
     return sheet ? { c, sheet } : null;
   });
   const ready = sheets.filter((s): s is { c: VisualCandidate & { hits: number }; sheet: { path: string; times: number[] } } => s !== null);
@@ -128,7 +140,9 @@ export async function buildLibrary(opts: {
       const parsed = jsonOf(message.content.map((b) => (b.type === "text" ? b.text : "")).join(""));
       for (const v of parsed?.videos ?? []) {
         const g = group[Number(v.i) - 1];
-        if (!g || v.lugar_ok === false || v.marca === true) continue;
+        if (!g) continue;
+        if (v.ficcion === true) opts.onFiccion?.(g.c.external_id);
+        if (v.lugar_ok === false || v.marca === true || v.ficcion === true) continue;
         const corner = ["tl", "tr", "bl", "br"].includes(String(v.logo_esquina)) ? (String(v.logo_esquina) as LogoCorner) : undefined;
         const frames: LibraryFrame[] = [];
         for (const f of (v.cuadros as Record<string, unknown>[] | undefined) ?? []) {

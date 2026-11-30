@@ -241,6 +241,73 @@ export async function youtubeQuickSheet(candidate: VisualCandidate, workDir: str
   return { path: out, times: ok.map((f) => f.t) };
 }
 
+// ---------- Hoja por pedazos (storyboard) ----------
+// YouTube publica la tira de miniaturas del reproductor ("storyboard"): un
+// cuadro real cada 1-10 s, en hojas de 5x5 o 10x10 que pesan unos KB. Con 16 de
+// esos cuadros se arma la misma hoja de 4x4 de la biblioteca SIN bajar el video
+// (San Juan, 30/11/2026: 61 de los 130 minutos fueron bajar videos enteros).
+// Los cuadros son chicos (160x90): no se lee un texto; el tramo elegido se
+// vuelve a juzgar con cuadros reales.
+interface Storyboard {
+  width: number;
+  height: number;
+  rows: number;
+  columns: number;
+  fps: number;
+  fragments: { url: string; duration?: number }[];
+}
+
+// En que hoja y en que celda esta el segundo `t`.
+export function storyboardCell(sb: Pick<Storyboard, "rows" | "columns" | "fps">, t: number): { fragment: number; row: number; col: number } {
+  const index = Math.max(0, Math.floor(t * sb.fps));
+  const per = sb.rows * sb.columns;
+  const cell = index % per;
+  return { fragment: Math.floor(index / per), row: Math.floor(cell / sb.columns), col: cell % sb.columns };
+}
+
+export async function youtubeStoryboardSheet(candidate: VisualCandidate, workDir: string, key: string): Promise<{ path: string; times: number[] } | null> {
+  if (!ffmpegPath) return null;
+  const total = candidate.video_seconds ?? candidate.duration_seconds;
+  if (!total || total < 8) return null;
+  const raw = await frenoYoutube.correr(() => run(YTDLP, [candidate.url, "-J", "--no-warnings", "--no-playlist", ...proxyArgs()], 60_000));
+  const formats = (JSON.parse(raw) as { formats?: (Storyboard & { format_id?: string })[] }).formats ?? [];
+  const sb = formats
+    .filter((f) => /^sb\d/.test(f.format_id ?? "") && f.fragments?.length && f.rows && f.columns && f.fps && f.width >= 80)
+    .sort((a, b) => b.width - a.width)[0];
+  if (!sb) return null;
+  const cells = sheetTimes(total).map((t) => ({ t, ...storyboardCell(sb, t) })).filter((c) => c.fragment < sb.fragments.length);
+  const files = new Map<number, string>();
+  await Promise.all(
+    [...new Set(cells.map((c) => c.fragment))].map(async (n) => {
+      const res = await fetchWithTimeout(sb.fragments[n]!.url, {}, 20_000).catch(() => null);
+      if (!res?.ok) return;
+      const file = path.join(workDir, `${key}-sb${n}.jpg`);
+      await writeFile(file, Buffer.from(await res.arrayBuffer()));
+      files.set(n, file);
+    })
+  );
+  const frames: { file: string; t: number }[] = [];
+  try {
+    for (const c of cells) {
+      const src = files.get(c.fragment);
+      if (!src) continue;
+      const file = path.join(workDir, `${key}-f${String(frames.length + 1).padStart(2, "0")}.jpg`);
+      const ok = await run(ffmpegPath, ["-y", "-hide_banner", "-loglevel", "error", "-i", src, "-vf", `crop=${sb.width}:${sb.height}:${c.col * sb.width}:${c.row * sb.height},scale=320:180:flags=lanczos`, "-frames:v", "1", "-q:v", "4", file], 20_000)
+        .then(() => stat(file))
+        .then((i) => i.size > 700)
+        .catch(() => false);
+      // La ultima hoja puede tener celdas vacias: el recorte falla y se saltea.
+      if (ok) frames.push({ file, t: c.t });
+    }
+    if (frames.length < SHEET_FRAMES / 2) return null;
+    const out = path.join(workDir, `${key}-hoja.jpg`);
+    await run(ffmpegPath, ["-y", "-hide_banner", "-loglevel", "error", "-start_number", "1", "-i", path.join(workDir, `${key}-f%02d.jpg`), "-vf", "tile=4x4", "-frames:v", "1", "-q:v", "4", out], 60_000);
+    return { path: out, times: frames.map((f) => f.t) };
+  } finally {
+    await Promise.all([...files.values(), ...frames.map((f) => f.file)].map((f) => rm(f, { force: true }).catch(() => undefined)));
+  }
+}
+
 // Fuente de la hoja: el video entero bajado por Apify (lib/apifyYoutube.ts) o,
 // si no esta o falla, la URL directa de 360p por yt-dlp (proxy o directo).
 // La hoja NO lee por pedazos del enlace de Apify: son 16 momentos (16

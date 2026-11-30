@@ -1,5 +1,5 @@
 // Recorte de material ya aprobado (rescate del documental, backend
-// pipeline/rescueAssign.ts): otra zona de la imagen, con zoom, y en un clip
+// pipeline/recorte.ts): otra zona de la imagen, con zoom, y en un clip
 // otro momento. El render lo hace con ffmpeg (crop=...); aca se reproduce con
 // CSS: scale(zoom) con transform-origin en la misma fraccion que el
 // desplazamiento de la ventana, que deja a la vista exactamente esa zona.

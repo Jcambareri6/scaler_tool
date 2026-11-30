@@ -46,7 +46,7 @@ import { isAdmin } from "../lib/accounts.js";
 import { effectiveFormat } from "../lib/formats.js";
 import { WIKIMEDIA_USER_AGENT } from "./searchStock.tool.js";
 import { getDocumentalStyle, type DocumentalStyle } from "../lib/documentalStyles.js";
-import { cropFilter, isCrop, type CropSpec } from "../pipeline/rescueAssign.js";
+import { cropFilter, isCrop, type CropSpec } from "../pipeline/recorte.js";
 import {
   audioMixArgs,
   isSeriousTopic,
@@ -233,11 +233,13 @@ export interface RenderSegment {
   // antes de que IMAGE existiera.
   isImage: boolean;
   // Recorte de material ya aprobado (rescate del documental): zona, zoom,
-  // momento del clip, movimiento y desenfoque (lib/../pipeline/rescueAssign.ts).
+  // momento del clip, movimiento y desenfoque (pipeline/recorte.ts).
   crop?: CropSpec;
+  // Material que sigue a lo largo de varias tomas de su escena (documental).
+  continuo?: string;
 }
 
-function flattenSegments(scenes: TimelineSceneEntry[]): RenderSegment[] {
+export function flattenSegments(scenes: TimelineSceneEntry[]): RenderSegment[] {
   const segments: RenderSegment[] = [];
   for (const scene of scenes) {
     const assets: TimelineAssetEntry[] =
@@ -257,7 +259,16 @@ function flattenSegments(scenes: TimelineSceneEntry[]): RenderSegment[] {
           : [];
     for (const asset of assets) {
       if (!asset.storage_key) continue;
+      // Escena de una sola imagen (o clip) repartida en varias tomas: UN
+      // movimiento continuo, sin cortes que salten entre encuadres.
+      const continuo = (asset.metadata as { continuo?: unknown } | null | undefined)?.continuo;
+      const previa = segments[segments.length - 1];
+      if (typeof continuo === "string" && previa?.continuo === continuo && previa.storageKey === asset.storage_key) {
+        previa.end = asset.end_seconds ?? parseTime(asset.end);
+        continue;
+      }
       segments.push({
+        ...(typeof continuo === "string" ? { continuo } : {}),
         storageKey: asset.storage_key,
         start: asset.start_seconds ?? parseTime(asset.start),
         end: asset.end_seconds ?? parseTime(asset.end),

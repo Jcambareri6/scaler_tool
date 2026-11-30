@@ -58,4 +58,25 @@ assert.equal(h[0]!.historico, false);
 assert.equal(epochLine(h[0]!), null);
 assert.match(epochLine(shotEpochs(["Hoy está lleno."])[0]!) ?? "", /TODAY/);
 assert.match(epochLine(shotEpochs(["En el 79 d.C. Pompeya quedó sepultada."])[0]!) ?? "", /before cinema/);
+// Decadas escritas.
+assert.equal(yearOf("En los años setenta, los contratistas se llevaban los mejores árboles"), 1970);
+assert.equal(yearOf("la década del ochenta"), 1980);
+assert.equal(yearOf("en los años 60 llegó el tren"), 1960);
+assert.equal(yearOf("a finales de los sesenta."), 1960);
+assert.equal(yearOf("in the 1970s the mill closed"), 1970);
+assert.equal(yearOf("los años veinte del siglo XIX"), 1820);
+assert.equal(yearOf("murió a los setenta años"), undefined);
+assert.equal(yearOf("los setenta hombres del pueblo"), undefined);
+// San Juan (30/11/2026): "titulos desde 1715" es un parentesis en un relato de
+// 1944; los planos de despues NO son 1715, y los setenta son los setenta.
+const sj = shotEpochs(["El 9 de mayo de 1944, San Juan hizo su última procesión.", "Caminaron 30 kilómetros.", "La comunidad tenía títulos de sus tierras desde 1715.", "Y aun así, durante décadas, de ese bosque vivían otros.", "En los años setenta, los contratistas se llevaban los mejores árboles.", "A veces pagaban poco.", "En 1983 instalaron su propio aserradero.", "La asamblea se reúne cada mes."]);
+assert.equal(sj[1]!.anio, 1944);
+assert.equal(sj[2]!.anio, 1715);
+assert.equal(sj[3]!.anio, undefined, "1715 no se hereda a traves del cambio de epoca");
+assert.equal(sj[4]!.anio, 1970);
+assert.equal(sj[5]!.anio, 1970);
+// Desde 1980 se acepta material moderno de lugares que siguen existiendo.
+assert.equal(sj[6]!.historico, false);
+assert.equal(epochLine(sj[7]!), null);
+assert.ok(shotEpochs(["En 1979 se organizaron."])[0]!.historico);
 console.log("epoca por plano OK");

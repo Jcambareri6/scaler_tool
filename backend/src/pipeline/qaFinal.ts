@@ -41,6 +41,9 @@ export interface QaItem {
   sourceTitle?: string;
   // Via por la que llego (rescate: se acepta material del tema).
   rescue: boolean;
+  // Escena y su titulo: las tomas de una escena son del mismo sujeto a proposito.
+  escena?: number;
+  tituloVisual?: string;
 }
 
 export interface QaVerdict {
@@ -260,15 +263,30 @@ export function sameWork(a: string, b: string): boolean {
 // `mainSubjects`: el tema del video y el lugar de la historia. Esa obra NO
 // cuenta como repetida: en un documental SOBRE el Caminito del Rey todos los
 // planos lo muestran (el piloto perdio 10 planos buenos por "obra repetida").
-export function repeatedWorks(entries: { order: number; obra: string | null; sitio: boolean; text: string }[], mainSubjects: string[] = []): Set<number> {
+export interface ObraVista {
+  order: number;
+  obra: string | null;
+  sitio: boolean;
+  text: string;
+  escena?: number;
+  titulo?: string;
+}
+export function repeatedWorks(entries: ObraVista[], mainSubjects: string[] = []): Set<number> {
   const reject = new Set<number>();
-  const seen: { obra: string; orders: number[]; sitio: boolean }[] = [];
+  const seen: { obra: string; orders: number[]; sitio: boolean; escenas: Set<number> }[] = [];
   for (const e of [...entries].sort((a, b) => a.order - b.order)) {
     if (!e.obra) continue;
     if (mainSubjects.some((s) => s && (sameWork(e.obra!, s) || sharesProperName(e.obra!, s)))) continue;
     const prev = seen.find((s) => sameWork(s.obra, e.obra!));
     if (!prev) {
-      seen.push({ obra: e.obra, orders: [e.order], sitio: e.sitio });
+      seen.push({ obra: e.obra, orders: [e.order], sitio: e.sitio, escenas: new Set(e.escena !== undefined ? [e.escena] : []) });
+      continue;
+    }
+    // La misma escena, o una escena que pide justo esa obra: no es repetirla
+    // (San Juan: "obra repetida: Paricutín volcano" en un video sobre el volcan).
+    if ((e.escena !== undefined && prev.escenas.has(e.escena)) || (e.titulo && sharesProperName(e.obra, e.titulo))) {
+      prev.orders.push(e.order);
+      if (e.escena !== undefined) prev.escenas.add(e.escena);
       continue;
     }
     const last = prev.orders[prev.orders.length - 1]!;
@@ -322,9 +340,9 @@ export async function runQaFinal(
   workDir: string,
   usage: Record<string, number>,
   ronda: number,
-  previous: { order: number; obra: string | null; sitio: boolean; text: string }[] = [],
+  previous: ObraVista[] = [],
   mainSubjects: string[] = []
-): Promise<{ decisions: QaDecision[]; obras: { order: number; obra: string | null; sitio: boolean; text: string }[] }> {
+): Promise<{ decisions: QaDecision[]; obras: ObraVista[] }> {
   const withFrames: { item: QaItem; frames: string[]; images: number }[] = [];
   const decisions: QaDecision[] = [];
   for (const item of [...items].sort((a, b) => a.order - b.order)) {
@@ -350,11 +368,11 @@ export async function runQaFinal(
   } finally {
     await Promise.all(withFrames.flatMap((w) => w.frames.map((f) => rm(f, { force: true }).catch(() => undefined))));
   }
-  const obras = [
+  const obras: ObraVista[] = [
     ...previous,
     ...withFrames.map(({ item }) => {
       const v = verdicts.get(item.order);
-      return { order: item.order, obra: v?.obra ?? null, sitio: v?.sitio ?? false, text: item.shot.frase };
+      return { order: item.order, obra: v?.obra ?? null, sitio: v?.sitio ?? false, text: item.shot.frase, ...(item.escena !== undefined ? { escena: item.escena } : {}), ...(item.tituloVisual ? { titulo: item.tituloVisual } : {}) };
     }),
   ];
   const repeated = repeatedWorks(obras, mainSubjects);

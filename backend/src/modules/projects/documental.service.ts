@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { supabase } from "../../lib/supabase.js";
 import { getOwnedProject } from "../../lib/ownership.js";
 import { DOCUMENTAL_STYLES } from "../../lib/documentalStyles.js";
+import { NOMBRE_FUENTE } from "../../lib/creditos.js";
 
 // GET /documental/styles -- galeria de estilos del formato documental.
 export async function listDocumentalStyles(_req: Request, res: Response) {
@@ -68,10 +69,12 @@ export function buildCreditsText(works: CreditWork[], music: CreditMusic[], uses
       footage.push(`• "${title || id}"${author ? ` — ${author}` : ""} (YouTube): https://youtu.be/${id}${t}`);
     } else if (w.provider?.startsWith("archive")) {
       footage.push(`• "${title}" — Internet Archive, ${clean(w.license) || "dominio público"}${w.source ? `: ${w.source}` : ""}`);
+    } else if (w.provider === "ilustracion") {
+      photos.push(`• ${title || "Ilustración"}: ilustración generada, no es un documento histórico`);
     } else if (w.provider === "pexels" || w.provider === "pixabay") {
-      footage.push(`• Video de ${author || "autor desconocido"} (licencia de ${w.provider === "pexels" ? "Pexels" : "Pixabay"})${w.source ? `: ${w.source}` : ""}`);
+      footage.push(`• Material de ${author || "autor desconocido"} (licencia de ${w.provider === "pexels" ? "Pexels" : "Pixabay"})${w.source ? `: ${w.source}` : ""}`);
     } else {
-      photos.push(`• "${title}"${author ? `, ${author}` : ""} — ${clean(w.license) || "licencia libre"}${w.provider === "openverse" ? " (Openverse)" : " (Wikimedia Commons)"}${w.source ? `: ${w.source}` : ""}`);
+      photos.push(`• "${title}"${author ? `, ${author}` : ""} — ${clean(w.license) || "licencia libre"}${` (${NOMBRE_FUENTE[w.provider ?? ""] ?? "Wikimedia Commons"})`}${w.source ? `: ${w.source}` : ""}`);
     }
   }
   const fixed: string[][] = [];

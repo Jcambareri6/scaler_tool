@@ -4,21 +4,15 @@ import assert from "node:assert/strict";
 import { mkdtemp, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { candidateThumbnail, parseVerdict } from "../../src/director/visualJudge.js";
+import { candidateThumbnail, parseSceneVerdicts } from "../../src/director/visualJudge.js";
 import { searchCommonsImages } from "../../src/lib/documentalSources.js";
 
-// El elegido tiene que haber sido visto y no rechazado.
-let r = parseVerdict({ elegido: 2, veredictos: [{ i: 1, codigo: "generico", motivo: "relleno" }, { i: 2, codigo: "ok", motivo: "es el reactor" }] }, 3, new Set([0, 1]));
-assert.equal(r.chosen, 1);
-assert.equal(r.justification, undefined, "sin justificacion no inventa una");
-r = parseVerdict({ justificacion: " El 2 muestra el reactor; el 1 es relleno. ", elegido: 2, veredictos: [{ i: 2, codigo: "ok", motivo: "es el reactor" }] }, 3, new Set([0, 1]));
-assert.equal(r.justification, "El 2 muestra el reactor; el 1 es relleno.", "guarda la justificacion");
-r = parseVerdict({ elegido: 3, veredictos: [] }, 3, new Set([0, 1]));
-assert.equal(r.chosen, null, "no vio el 3");
-r = parseVerdict({ elegido: 1, veredictos: [{ i: 1, codigo: "epoca", motivo: "moderno" }] }, 2, new Set([0, 1]));
-assert.equal(r.chosen, null, "elegido rechazado");
-r = parseVerdict({ elegido: null, veredictos: [{ i: 1, codigo: "raro" }] }, 1, new Set([0]));
-assert.equal(r.verdicts[0]!.code, "generico");
+// Solo cuenta un candidato que el juez vio; un codigo raro es "generico".
+const r = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "raro", puntaje: 900 }, { i: 3, codigo: "ok" }] }, 3, new Set([0, 1]));
+assert.equal(r.length, 1, "no vio el 3");
+assert.equal(r[0]!.code, "generico");
+assert.equal(r[0]!.puntaje, 100);
+assert.equal(r[0]!.seguro, false, "sin \"seguro\" es no se");
 console.log("veredictos OK");
 
 if (process.env.LIVE) {
@@ -31,11 +25,9 @@ if (process.env.LIVE) {
   console.log("miniatura foto", (await stat(thumb!)).size, "bytes", thumb);
 }
 
-// Vloggers y marcas de agua: el codigo descarta aunque el modelo los elija.
+// Vloggers y marcas de agua: el codigo descarta aunque el modelo los apruebe.
 {
-  const v = parseVerdict({ elegido: 1, veredictos: [{ i: 1, codigo: "ok", motivo: "dos chicos en la cuesta", camara: true }, { i: 2, codigo: "ok", motivo: "la cuesta", marca: true }] }, 2, new Set([0, 1]));
-  assert.equal(v.chosen, null, "alguien a camara o marca de agua: nunca se elige");
-  assert.equal(v.verdicts[0]!.code, "persona");
-  assert.equal(v.verdicts[1]!.code, "marca_agua");
+  const v = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "ok", puntaje: 95, seguro: true, camara: true }, { i: 2, codigo: "ok", puntaje: 95, seguro: true, marca: true }] }, 2, new Set([0, 1]));
+  assert.deepEqual(v.map((x) => x.code), ["persona", "marca_agua"]);
   console.log("vloggers y marcas OK");
 }

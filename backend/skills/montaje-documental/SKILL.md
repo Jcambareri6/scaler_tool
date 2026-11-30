@@ -26,25 +26,22 @@ La imagen cambia cuando cambia lo que se dice. Cada plano muestra el SUJETO CONC
 | mapa | La ubicacion importa para entender (rutas, fronteras, donde paso) | Mapa animado: completa `lugar` con nombre y coordenadas |
 | grafico | Hay una cifra, comparacion, fecha o lista que conviene VER | Metrica animada: completa `grafico` |
 
-### Que pedirle al stock (clave)
+### Escenas y tomas (clave)
 
-El stock (Pexels) busca por etiquetas y SIEMPRE devuelve algo, aunque no tenga relacion. Nunca le pidas personas, hechos o lugares concretos ("Titanic dock passengers 1912", "ship watertight door closing"): eso va como `persona`, `cosa`, `lugar` o `metraje` de archivo.
-- Lo que tiene sujeto (el barco, el iceberg, los pasajeros, un lugar, un hecho) NO es ambiente: va como persona, cosa, lugar o metraje, aunque sea moderno. Esas clases buscan primero material real y el stock queda de respaldo.
-- Cuando SI es ambiente, la busqueda es generica y visual, de lo que el stock tiene, y de la epoca del capitulo: "ocean waves at night", "old ship deck", nunca "countdown seconds" en una historia de 1912.
-- Desambigua con el contexto del video: en un documental de narcos, "lujo" es "mansion aerial view", no "luxury handbag".
+La narracion viene dividida en ESCENAS: una idea, un sujeto, un titulo visual. Los planos que entregas son las TOMAS de cada escena, siempre de ese mismo sujeto, y no buscan imagenes: la busqueda es de la escena. Si una toma habla de otro sujeto, marcalo en `otra_idea`.
 
 ### El primer minuto
 
 El arranque decide si el espectador se queda. En los primeros 60 s (como MaV):
-- Algo en cada frase: planos cortos de 2,5 a 4 s, un plano por frase como minimo.
+- Algo en cada frase: un grafico, un rotulo o un corte de toma.
 - Preferi planos con movimiento (metraje real) antes que fotos fijas; fotos solo para la persona o la cosa clave.
 - La foto de la primera persona que se nombra, un mapa del primer lugar, y la primera fecha como rotulo (`milestone`) justo cuando se dice.
 - Un rotulo para cada nombre y cada cifra que se diga en el gancho (si no entra como grafico).
-- Despues del primer minuto el ritmo baja: planos de 4 a 6 s.
+- El ritmo de corte es de unos 4 a 7 s por toma.
 
 ## Duracion y ritmo
 
-- Los planos se anclan a PALABRAS: cada plano arranca en la palabra que nombra lo que se ve ("el canal", "Magallanes"), no al principio de la frase. Un plano dura 2,5-9 s; juntas palabras seguidas que hablan del mismo sujeto y cortas cuando cambia el sujeto.
+- Los planos se anclan a PALABRAS: cada plano arranca en la palabra que nombra lo que se ve ("el canal", "Magallanes"), no al principio de la frase. Una toma dura unos 4-7 s y nunca cruza de una escena a otra.
 - Respeta las duraciones del estilo (te las paso). Una persona no se queda mas de 6 s; un mapa necesita al menos 4 s.
 - Variedad: no repitas la misma clase mas de 3 planos seguidos salvo que el sujeto cambie.
 
@@ -60,10 +57,10 @@ El arranque decide si el espectador se queda. En los primeros 60 s (como MaV):
 - `lower_third` con el nombre (y rol en `label`) SOLO sobre un plano `persona` de esa misma persona, la primera vez que aparece.
 - `milestone` (fecha en la esquina) la primera vez que se menciona un ano importante.
 
-## Busqueda (`query_en`)
+## Titulo visual (de la escena)
 
-- En INGLES, 2 a 6 palabras, concreta y visual: "Chernobyl reactor 4 1986 aerial", no "the disaster".
-- Si el plano es historico, incluye la decada o el ano y pon `anio`.
+- En INGLES, 2 a 5 palabras, el sujeto primero, como lo etiquetaria un archivista: "Chernobyl reactor 4 1986", no "the disaster". Sin palabras de estilo.
+- Las alternativas cambian la descripcion y conservan nombres, fechas y lugares.
 - Para personas y cosas con nombre propio, `entidad` lleva el nombre exacto como figura en Wikipedia.
 
 ## Capitulos

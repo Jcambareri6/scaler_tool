@@ -8,6 +8,8 @@ import { getActiveProvider } from "../lib/providers.js";
 import { callTool, type Usage } from "./director.js";
 import type { Phrase } from "./phrases.js";
 import { plannableTypes, TYPE_GUIDE } from "../tools/planOverlays.tool.js";
+import { camposBusqueda, escenasDeReserva, planearEscenas } from "./escenasPlan.js";
+import { separarTomas, type EscenaPlan } from "../pipeline/escenas.js";
 import { SHOT_CLASSES, type DocumentalStyle, type MusicMood, type ShotClass } from "../lib/documentalStyles.js";
 
 // MONTAJISTA del formato documental (hub and spoke, como documentalDirector):
@@ -58,6 +60,10 @@ export interface PlannedShot {
   lugar?: { nombre: string; lat: number; lon: number; km?: number };
   grafico?: ShotGraphic;
   rotulo?: ShotGraphic;
+  // Escena (una idea) a la que pertenece esta toma: la busqueda es de la escena.
+  escena?: number;
+  // La toma habla de OTRO sujeto (en ingles): abre su propia escena.
+  otraIdea?: string;
   // Numero de capitulo (1..n) si el plano abre un capitulo.
   capitulo?: number;
   // Parte de un plano largo que se partio (para no repetir el mismo visual).
@@ -98,6 +104,8 @@ export interface MontajeChapter {
 }
 
 export interface MontajePlan {
+  // Escenas (unidad de busqueda) y sus tomas, en orden.
+  escenas: EscenaPlan[];
   shots: PlannedShot[];
   chapters: MontajeChapter[];
   // Unidades del plan (palabras): from/to de los planos son indices aca.
@@ -121,8 +129,12 @@ function skillText(): string {
   return "";
 }
 
+// Arbol de fotos: ponia imagenes sin juez (el delta del rio Lena, en Rusia, para
+// "leña"). Apagado (30/11/2026).
+const APAGADOS = new Set(["photo_tree"]);
+
 function allowedGraphicTypes(style: DocumentalStyle): string[] {
-  return plannableTypes().filter((t) => !style.graphics.forbid.includes(t) && t !== "nav_header" && t !== "title_card");
+  return plannableTypes().filter((t) => !style.graphics.forbid.includes(t) && t !== "nav_header" && t !== "title_card" && !APAGADOS.has(t));
 }
 
 // Datos reales (como directorV2 de MaV): el modelo elige indicador y pais; el
@@ -146,23 +158,20 @@ function systemPrompt(style: DocumentalStyle): string {
 ${style.description}
 - Duraciones (segundos): persona ${d.persona.join("-")}, lugar ${d.lugar.join("-")}, cosa ${d.cosa.join("-")}, metraje ${d.metraje.join("-")}, ambiente ${d.ambiente.join("-")}, mapa ${d.mapa.join("-")}, grafico ${d.grafico.join("-")}.
 - Clases preferidas, en orden: ${style.plan.prefer.join(", ")}.
-- "ambiente" como mucho en el ${Math.round(MAX_AMBIENT_SHARE * 100)}% de los planos: es el ultimo recurso (va a stock generico). Si la frase habla de algo que se puede mostrar, es persona, cosa, lugar o metraje.
 - Graficos: como mucho ${style.plan.graphicsPerMinute} por minuto (${style.plan.graphicsPerMinuteHook} en el primer minuto), nunca mas del ${Math.round(style.plan.maxGraphicShare * 100)}% del tiempo, separados al menos ${style.plan.minGraphicGapSeconds} s. Apunta a acercarte a ese limite: cada cifra, fecha, nombre propio, lugar o comparacion del guion es candidata a grafico (big_number, milestone, map_marker, person_card, versus...).
-- MINIMO 2 graficos por minuto en todo el video (no solo al principio): un documental sin animaciones aburre. Ademas de cifras y fechas, usa los que leen IDEAS: highlight_phrase para cada remate o revelacion, checklist o side_panel cuando el guion enumera, process_wave para causa y efecto, photo_tree para de que esta hecho algo, dossier para presentar a quien investigo o conto la historia. Varia los tipos: no repitas el mismo tipo dos veces seguidas.
+- MINIMO 2 graficos por minuto en todo el video (no solo al principio): un documental sin animaciones aburre. Ademas de cifras y fechas, usa los que leen IDEAS: highlight_phrase para cada remate o revelacion, checklist o side_panel cuando el guion enumera, process_wave para causa y efecto, dossier para presentar a quien investigo o conto la historia. Varia los tipos: no repitas el mismo tipo dos veces seguidas.
 - Graficos favoritos de este estilo: ${style.graphics.favor.join(", ")}.
 ${style.sources.archiveFirst ? `- Prioriza material de archivo${style.sources.epochHint ? ` (${style.sources.epochHint})` : ""}: pon siempre \`anio\` cuando sea historico.\n` : ""}
 ## Graficos disponibles (campo grafico.type)
 ${guide}
 ${style.graphics.favor.includes("line_chart") ? DATA_GUIDE : ""}
 
-- query_en y respaldo_en describen algo que se puede FOTOGRAFIAR o FILMAR: un lugar, una persona, un objeto, una accion, gente de la epoca. NUNCA una estadistica ("accidents per year"), una linea de tiempo ("history timeline"), un concepto, un llamado a comentar ("comment call to action") ni una leyenda como tal ("woman in white legend"). Si la frase da una cifra o una fecha, la cifra va en el grafico y la imagen muestra el lugar u objeto del que habla (170 accidentes en la cuesta -> "Rumorosa highway trucks"). Una leyenda: el lugar real donde se cuenta. El cierre o el llamado a comentar: el lugar o el objeto principal del video.
-- query_local: la busqueda para YouTube en el idioma del LUGAR de la historia (castellano para Mexico: "bajada de La Rumorosa camiones"); la gente que filma un lugar lo titula en su idioma. Vacio si el lugar habla ingles.
-- respaldo_en: 1 o 2 busquedas en ingles de RESPALDO con otro angulo de la misma frase que tambien se pueda mostrar (persona -> "Esteban Cantu Baja California governor", el lugar donde actuo; edificio -> el pueblo o el paisaje donde esta). Se usan si la busqueda principal no trae nada que sirva.
-- anio: SOLO si la imagen TIENE que ser de esa epoca (una persona de 1915, un edificio recien construido en 1923, un hecho historico). Si la frase habla de un nombre, un origen, un paisaje o es una transicion ("por eso los primeros viajeros bautizaron este tramo como..."), muestra el lugar o la cosa de la que se habla y NO pongas anio: unas rocas o una sierra se ven igual hoy, y con anio el juez rechaza las tomas actuales que si sirven.
+## Escenas y tomas
+- La narracion ya viene dividida en ESCENAS (una idea cada una). Los planos de este plan son las TOMAS de cada escena: 2 o 3 por escena (1 si dura menos de 8 s), de unos 4 a 7 s cada una, SIEMPRE del mismo sujeto de la escena. Una toma no cruza de una escena a otra.
+- Las tomas NO buscan imagenes: la busqueda es de la escena. "sujeto" de la toma: que se ve, en castellano.
+- Una idea por escena, de verdad: si una toma habla de OTRO sujeto que el titulo de su escena, pone en "otra_idea" lo que tendria que verse ahi (en ingles, 2 a 5 palabras, como un titulo visual) y el sistema abre otra escena.
+- "escenas": por cada escena que te doy, devolve su titulo visual final y sus campos de busqueda, revisados mirando los titulos de las escenas de ANTES y de DESPUES: nada se desvia a otro pais, otra epoca u otra historia. Mismas reglas: ingles, 2 a 5 palabras, sujeto primero, sin estilo; alternativas que conservan nombres, fechas y lugares; nunca el objeto de una comparacion o una metafora.
 - clase mapa: SOLO si la frase nombra lugares, una ruta, una distancia o una frontera ("conecta Tecate con Mexicali"). Si la frase habla de para que servia algo, de personas o de hechos ("pensado para albergar tropas"), no es mapa: es la cosa, el lugar o la persona.
-- obligatorio: las cosas concretas que nombra la frase y TIENEN que verse (en persona, la persona; en cosa, la cosa; en lugar, el lugar). Vacio en ambiente o si la frase no nombra nada. El juez rechaza la imagen que no lo muestra.
-- tema_bloque (en TODOS los planos): de que habla ese tramo del guion, mirando las 4-5 frases de alrededor, en 1-5 palabras ("Mesosaurus", "formacion del Rio de la Plata", "deriva continental"). Es el tema del TRAMO, no el del video entero.
-- articulo (en TODOS los planos): el titulo exacto del articulo de Wikipedia, en castellano o en ingles, que mejor ilustra ese tramo ("Mesosaurus", "Río de la Plata", "Alfred Wegener"). Tiene que existir tal cual.
 
 Entrega UNA sola vez con submit_shot_plan. Los planos van en orden, sin huecos, y cubren de la primera a la ultima palabra del tramo. desde/hasta son numeros de palabra.`;
 }
@@ -198,6 +207,26 @@ const PLAN_TOOL: Anthropic.Tool = {
           required: ["titulo", "desde", "animo"],
         },
       },
+      escenas: {
+        type: "array",
+        description: "Busqueda final de cada escena de la tanda",
+        items: {
+          type: "object",
+          properties: {
+            numero: { type: "number" },
+            titulo_visual: { type: "string", description: "Ingles, 2 a 5 palabras, sujeto primero, sin estilo" },
+            alternativas: { type: "array", items: { type: "string" } },
+            tipo_preferido: { type: "string", enum: ["video", "imagen"] },
+            epoca: { type: "number" },
+            lugar: { type: "string" },
+            especificidad: { type: "string", enum: ["especifica", "generica"] },
+            query_local: { type: "string" },
+            articulo: { type: "string" },
+            entidad: { type: "string" },
+          },
+          required: ["numero", "titulo_visual", "alternativas", "tipo_preferido", "especificidad"],
+        },
+      },
       shots: {
         type: "array",
         items: {
@@ -207,18 +236,13 @@ const PLAN_TOOL: Anthropic.Tool = {
             hasta: { type: "string", description: "Numero de la ultima palabra (inclusive)" },
             clase: { type: "string", enum: SHOT_CLASSES },
             sujeto: { type: "string", description: "Que se ve, en castellano" },
-            query_en: { type: "string", description: "Busqueda en ingles, 2-6 palabras, de algo que se puede fotografiar o filmar" },
-            respaldo_en: { type: "array", items: { type: "string" }, description: "1-2 busquedas de respaldo en ingles, otro angulo filmable de la misma frase" },
-            query_local: { type: "string", description: "La misma busqueda en el idioma del LUGAR de la historia, para YouTube (castellano si pasa en Mexico o Argentina). Vacio si es el ingles" },
+            otra_idea: { type: "string", description: "Solo si la toma habla de OTRO sujeto que el de su escena: su titulo visual en ingles" },
             entidad: { type: "string", description: "Nombre propio exacto (persona/cosa/lugar) como en Wikipedia" },
-            tema_bloque: { type: "string", description: "De que habla este tramo del guion (las 4-5 frases de alrededor), en 1-5 palabras: \"Mesosaurus\", \"formacion del Rio de la Plata\"" },
-            articulo: { type: "string", description: "Titulo exacto del articulo de Wikipedia (es o en) que mejor ilustra este tramo" },
             obligatorio: {
               type: "array",
               items: { type: "string" },
               description: "Las cosas concretas que nombra la frase y TIENEN que verse, en el idioma de la narracion. Vacio si no nombra nada concreto.",
             },
-            anio: { type: "number" },
             lugar: { type: "object", properties: { nombre: { type: "string" }, lat: { type: "number" }, lon: { type: "number" } }, required: ["nombre", "lat", "lon"] },
             grafico: graphicSchema,
             rotulo: graphicSchema,
@@ -237,11 +261,11 @@ const PLAN_TOOL: Anthropic.Tool = {
               required: ["tipo", "pais"],
             },
           },
-          required: ["desde", "hasta", "clase", "sujeto", "query_en"],
+          required: ["desde", "hasta", "clase", "sujeto"],
         },
       },
     },
-    required: ["chapters", "shots"],
+    required: ["chapters", "escenas", "shots"],
   } as Anthropic.Tool.InputSchema,
 };
 
@@ -334,6 +358,7 @@ export function parsePlan(raw: Record<string, unknown> | undefined, phrases: Phr
       ...queriesOf(str(item.query_en) || str(item.sujeto), item.respaldo_en),
       ...(str(item.query_local) && !ABSTRACT_QUERY.test(str(item.query_local)) ? { queryLocal: str(item.query_local) } : {}),
       ...(str(item.entidad) ? { entidad: str(item.entidad) } : {}),
+      ...(str(item.otra_idea) ? { otraIdea: str(item.otra_idea).slice(0, 80) } : {}),
       ...(str(item.tema_bloque) ? { temaBloque: str(item.tema_bloque).slice(0, 80) } : {}),
       ...(str(item.articulo) ? { articulo: str(item.articulo).slice(0, 120) } : {}),
       ...(Array.isArray(item.obligatorio) && item.obligatorio.some((o) => str(o))
@@ -474,8 +499,9 @@ export function verifyPlan(
     const shot = shots[i]!;
     const [min] = rangeFor(style, shot.clase);
     if (shots.length === 1 || durationOf(shots, i, phrases) >= min * 0.7) continue;
-    const prev = shots[i - 1];
-    const next = shots[i + 1];
+    // Nunca se juntan tomas de escenas distintas.
+    const prev = shots[i - 1]?.escena === shot.escena ? shots[i - 1] : undefined;
+    const next = shots[i + 1]?.escena === shot.escena ? shots[i + 1] : undefined;
     const target = prev && !(prev.grafico && shot.grafico) ? prev : next;
     if (!target) continue;
     if (target === prev) prev!.to = shot.to;
@@ -635,39 +661,6 @@ export function wordUnits(phrases: Phrase[]): Phrase[] {
 }
 
 const SENTENCE_END = /[.!?…]["»”)]*$/;
-export const HOOK_SECONDS = 60;
-export const TRAMO_SECONDS = 150;
-const TRAMO_MIN_TAIL = 20;
-
-// Tramos de unidades: el gancho (60 s) y despues de 150 s, cortados en el
-// final de oracion mas cercano por detras si deja mas del 60 % del limite.
-// Un resto de menos de 20 s se une al tramo anterior.
-export function splitTramos(units: Phrase[], hook = HOOK_SECONDS, body = TRAMO_SECONDS): { desde: number; hasta: number }[] {
-  const tramos: { desde: number; hasta: number }[] = [];
-  let from = 0;
-  while (from < units.length) {
-    const limit = tramos.length === 0 ? hook : body;
-    const t0 = units[from]!.start;
-    let to = from;
-    while (to + 1 < units.length && units[to + 1]!.end - t0 <= limit) to++;
-    if (to + 1 < units.length) {
-      for (let k = to; k > from; k--) {
-        if (SENTENCE_END.test(units[k]!.text) && units[k]!.end - t0 >= limit * 0.6) {
-          to = k;
-          break;
-        }
-      }
-    }
-    tramos.push({ desde: from, hasta: to });
-    from = to + 1;
-  }
-  const last = tramos[tramos.length - 1];
-  if (tramos.length > 1 && last && units[last.hasta]!.end - units[last.desde]!.start < TRAMO_MIN_TAIL) {
-    tramos.pop();
-    tramos[tramos.length - 1]!.hasta = last.hasta;
-  }
-  return tramos;
-}
 
 // ---------- Vitrina: la biblioteca de graficos en los primeros 5 minutos ----------
 
@@ -750,9 +743,9 @@ Es un MENU, no una obligacion. CRITERIO, que es lo principal:
 
 // Notas del gancho y del cuerpo (literales de MaV, pp:424-429).
 const HOOK_NOTES =
-  "GANCHO: algo en cada frase. Planos de 2,5-4 s. Una fecha en su fecha, un mapa del primer sitio, la foto de la primera persona que se nombra, rotulos para cada nombre y cifra.";
+  "GANCHO: algo en cada frase. Tomas de 4-5 s. Una fecha en su fecha, un mapa del primer sitio, la foto de la primera persona que se nombra, rotulos para cada nombre y cifra.";
 const BODY_NOTES =
-  "CUERPO: el video respira; el metraje real lo lleva (planos de 4-6 s). Mas o menos un grafico por minuto, fotos a menudo, mapas cuando importa un sitio nuevo, 2-4 rotulos por minuto.";
+  "CUERPO: el video respira; el metraje real lo lleva (tomas de 4-7 s). Mas o menos un grafico por minuto, fotos a menudo, mapas cuando importa un sitio nuevo, 2-4 rotulos por minuto.";
 
 // Palabras numeradas, 25 por linea, con el tiempo al principio de cada linea.
 export function numberedWords(units: Phrase[], desde: number, hasta: number): string {
@@ -764,16 +757,31 @@ export function numberedWords(units: Phrase[], desde: number, hasta: number): st
   return lines.join("\n");
 }
 
-function tramoPrompt(units: Phrase[], tramo: { desde: number; hasta: number }, index: number, total: number, topic: string, featured: string[] = []): string {
-  const before = units.slice(Math.max(0, tramo.desde - 30), tramo.desde).map((u) => u.text).join(" ");
+const VECINAS = 6;
+
+function tandaPrompt(units: Phrase[], escenas: EscenaPlan[], tanda: EscenaPlan[], index: number, total: number, topic: string, featured: string[] = []): string {
+  const first = tanda[0]!;
+  const last = tanda[tanda.length - 1]!;
+  const before = units.slice(Math.max(0, first.from - 30), first.from).map((u) => u.text).join(" ");
+  const titulo = (e: EscenaPlan) => `${e.numero}. ${e.tituloVisual}`;
+  const antes = escenas.slice(Math.max(0, first.numero - 1 - VECINAS), first.numero - 1).map(titulo).join(" | ");
+  const despues = escenas.slice(last.numero, last.numero + VECINAS).map(titulo).join(" | ");
   return `Tema del video: ${topic || "(sin titulo)"}
-Tramo ${index + 1} de ${total} (palabras ${units[tramo.desde]!.id}-${units[tramo.hasta]!.id}, ${units[tramo.desde]!.start.toFixed(1)}-${units[tramo.hasta]!.end.toFixed(1)} s).
-${before ? `Lo que se dijo justo antes: «${before}»\n` : ""}
+Tanda ${index + 1} de ${total}: escenas ${first.numero} a ${last.numero} (palabras ${units[first.from]!.id}-${units[last.to]!.id}, ${units[first.from]!.start.toFixed(1)}-${units[last.to]!.end.toFixed(1)} s).
+${antes ? `Escenas de antes: ${antes}\n` : ""}${despues ? `Escenas de despues: ${despues}\n` : ""}${before ? `Lo que se dijo justo antes: «${before}»\n` : ""}
 ${index === 0 ? HOOK_NOTES : BODY_NOTES}${featured.length ? `
 ${showcaseNotes(featured)}` : ""}
 
-Guion en palabras numeradas (numero:palabra). "desde" y "hasta" de cada plano son NUMEROS DE PALABRA de este tramo: el plano arranca en la palabra que nombra lo que se ve. Los planos cubren TODO el tramo, de la palabra ${units[tramo.desde]!.id} a la ${units[tramo.hasta]!.id}, sin huecos. Los capitulos tambien usan numero de palabra.
-${numberedWords(units, tramo.desde, tramo.hasta)}`;
+Escenas de esta tanda:
+${tanda
+  .map(
+    (e) =>
+      `ESCENA ${e.numero} (palabras ${units[e.from]!.id}-${units[e.to]!.id}, ${((units[e.to + 1]?.start ?? units[e.to]!.end) - units[e.from]!.start).toFixed(1)} s): "${e.tituloVisual}" [${e.especificidad}, ${e.tipoPreferido}${e.epoca !== undefined ? `, ${e.epoca}` : ""}${e.lugar ? `, ${e.lugar}` : ""}]
+${numberedWords(units, e.from, e.to)}`
+  )
+  .join("\n")}
+
+"desde" y "hasta" de cada toma son NUMEROS DE PALABRA: la toma arranca en la palabra que nombra lo que se ve. Las tomas cubren TODA la tanda, de la palabra ${units[first.from]!.id} a la ${units[last.to]!.id}, sin huecos y sin cruzar de una escena a otra. Los capitulos tambien usan numero de palabra.`;
 }
 
 // Un plano no termina en "el", "de", "y"...: esa palabra va con la que sigue
@@ -786,6 +794,8 @@ export function tidyBoundaries(shots: PlannedShot[], units: Phrase[]): number {
   for (let i = 0; i < shots.length - 1; i++) {
     const shot = shots[i]!;
     const next = shots[i + 1]!;
+    // El limite de una escena es un limite de frase: no se corre.
+    if (shot.escena !== next.escena) continue;
     while (shot.to > shot.from && next.from === shot.to + 1 && LINK_WORD.test(units[shot.to]!.text.replace(/[^\p{L}]/gu, ""))) {
       shot.to -= 1;
       next.from -= 1;
@@ -805,12 +815,50 @@ export function leadOf(shot: Pick<PlannedShot, "clase" | "grafico">): number {
   return LEAD_BY_CLASS[shot.clase] ?? 0;
 }
 
-// Tope de planos "ambiente" (stock generico). En la prueba del Titanic el
-// montajista llego a 49% y casi todo el video salio de Pexels.
-const MAX_AMBIENT_SHARE = 0.2;
+// Escenas por tanda de la segunda pasada.
+export const ESCENAS_POR_TANDA = 10;
 
-function ambientShare(shots: { clase: string }[]): number {
-  return shots.length ? shots.filter((s) => s.clase === "ambiente").length / shots.length : 0;
+// Cada toma queda dentro de UNA escena: la que cruza el limite se parte ahi (el
+// grafico va con la parte donde se dice su texto). Toda escena tiene tomas.
+export function tomasPorEscena(shots: PlannedShot[], escenas: EscenaPlan[], units: Phrase[]): PlannedShot[] {
+  const out: PlannedShot[] = [];
+  for (const e of escenas) {
+    const suyas = shots.filter((s) => s.to >= e.from && s.from <= e.to).sort((x, y) => x.from - y.from || x.to - y.to);
+    let next = e.from;
+    for (const s of suyas) {
+      const from = Math.max(next, s.from);
+      const to = Math.min(e.to, s.to);
+      if (to < from) continue;
+      const prev = out[out.length - 1];
+      if (from > next && prev && prev.escena === e.numero) prev.to = from - 1;
+      const piece: PlannedShot = { ...s, from: from > next && prev?.escena !== e.numero ? next : from, to, escena: e.numero };
+      if (s.from < e.from || s.to > e.to) {
+        const texto = textOf(units, piece);
+        for (const k of ["grafico", "rotulo"] as const) if (piece[k] && !texto.includes(norm(piece[k]!.text))) delete piece[k];
+        if (s.from < e.from) delete piece.capitulo;
+      }
+      out.push(piece);
+      next = to + 1;
+    }
+    const last = out[out.length - 1];
+    if (last?.escena === e.numero) last.to = e.to;
+    else out.push({ from: e.from, to: e.to, clase: "lugar", sujeto: e.sujeto, query: e.tituloVisual, escena: e.numero });
+  }
+  return out;
+}
+
+// Lo que la toma hereda de su escena (para el juez, los rotulos y la revision).
+function heredar(shots: PlannedShot[], escenas: EscenaPlan[]): void {
+  for (const s of shots) {
+    const e = escenas.find((x) => x.numero === s.escena);
+    if (!e) continue;
+    s.query = e.tituloVisual;
+    s.temaBloque = e.tituloVisual;
+    if (e.epoca !== undefined) s.anio = e.epoca;
+    else delete s.anio;
+    if (e.articulo) s.articulo = e.articulo;
+    if (e.queryLocal) s.queryLocal = e.queryLocal;
+  }
 }
 
 export async function directMontaje(input: {
@@ -823,63 +871,82 @@ export async function directMontaje(input: {
   const units = wordUnits(input.phrases);
   const topic = input.videoTopic ?? "";
   const usage: Usage = {};
+  const cerrar = (shotsIn: PlannedShot[], escenasIn: EscenaPlan[], chapters: MontajeChapter[], source: MontajePlan["source"], issues: string[]): MontajePlan => {
+    const verified = verifyPlan({ shots: tomasPorEscena(shotsIn, escenasIn, units), chapters }, units, style);
+    tidyBoundaries(verified.shots, units);
+    // Una toma de otra idea abre su escena.
+    const sep = separarTomas(escenasIn, verified.shots);
+    if (sep.separadas) issues.push(`tomas con otra idea: ${sep.separadas} escenas nuevas`);
+    // Los limites de la escena son los de sus tomas.
+    const escenas = sep.escenas.flatMap((e) => {
+      const suyas = verified.shots.filter((s) => s.escena === e.numero);
+      return suyas.length ? [{ ...e, from: suyas[0]!.from, to: suyas[suyas.length - 1]!.to }] : [];
+    });
+    heredar(verified.shots, escenas);
+    return { ...verified, escenas, units, source, usage, issues: [`${escenas.length} escenas, ${verified.shots.length} tomas`, ...issues, ...verified.issues] };
+  };
+  const reserva = (motivo: string) => {
+    const escenas = escenasDeReserva(units, topic);
+    const plan = heuristicPlan(input.phrases, topic, units);
+    return cerrar(plan.shots, escenas, plan.chapters, "heuristic", [motivo]);
+  };
   const provider = await getActiveProvider("anthropic");
-  if (!provider?.api_key) {
-    const verified = verifyPlan(heuristicPlan(input.phrases, topic, units), units, style);
-    return { ...verified, units, source: "heuristic", usage, issues: ["sin provider anthropic: plan heuristico", ...verified.issues] };
-  }
+  if (!provider?.api_key) return reserva("sin provider anthropic: plan heuristico");
   const model = (provider.configuration?.montaje_model as string | undefined) ?? DEFAULT_MODEL;
   const client = new Anthropic({ apiKey: provider.api_key });
-  const tramos = splitTramos(units);
-  // Vitrina: los tipos de grafico del estilo repartidos entre los tramos de
-  // los primeros 5 minutos, para que entre todos aparezcan casi todos.
-  const featured = showcaseAssignment(style, tramos.map((t) => units[t.desde]!.start));
-  const issues: string[] = [];
 
-  // Un tramo: su plan con UNA correccion si sale con demasiado "ambiente".
-  // Si falla, ese tramo va con el plan de reserva (los demas siguen).
-  const planTramo = async (tramo: { desde: number; hasta: number }, index: number): Promise<{ shots: PlannedShot[]; chapters: MontajeChapter[] }> => {
-    const user = tramoPrompt(units, tramo, index, tramos.length, topic, featured[index] ?? []);
-    const inTramo = (p: { shots: PlannedShot[]; chapters: MontajeChapter[] }) => ({
-      shots: p.shots
-        .filter((s) => s.to >= tramo.desde && s.from <= tramo.hasta)
-        .map((s) => ({ ...s, from: Math.max(tramo.desde, s.from), to: Math.min(tramo.hasta, s.to) })),
-      chapters: p.chapters.filter((c) => c.desde >= tramo.desde && c.desde <= tramo.hasta),
-    });
-    try {
-      let parsed = inTramo(parsePlan(await callTool(client, model, MAX_TOKENS, systemPrompt(style), PLAN_TOOL, user, usage), units));
-      if (parsed.shots.length === 0) throw new Error("sin planos");
-      const share = ambientShare(parsed.shots);
-      if (share > MAX_AMBIENT_SHARE) {
-        const fix = `${user}\n\nTu plan anterior puso el ${Math.round(share * 100)}% de los planos como "ambiente" (maximo ${Math.round(MAX_AMBIENT_SHARE * 100)}%). Rehacelo: todo lo que nombra o describe algo mostrable (el barco, la gente, un lugar, un hecho filmado) va como persona, cosa, lugar o metraje. Ambiente solo para transiciones e ideas abstractas.`;
-        try {
-          const retry = inTramo(parsePlan(await callTool(client, model, MAX_TOKENS, systemPrompt(style), PLAN_TOOL, fix, usage), units));
-          if (retry.shots.length > 0 && ambientShare(retry.shots) < share) parsed = retry;
-        } catch (err) {
-          console.warn(`[montajista] tramo ${index + 1}: la correccion de ambiente fallo:`, err);
-        }
-        issues.push(`tramo ${index + 1}: ambiente ${Math.round(share * 100)}% -> ${Math.round(ambientShare(parsed.shots) * 100)}%`);
-      }
-      return parsed;
-    } catch (err) {
-      console.warn(`[montajista] tramo ${index + 1} fallo, va con el plan de reserva:`, err);
-      issues.push(`tramo ${index + 1}: reserva (${(err as Error).message})`);
-      const sub = units.slice(tramo.desde, tramo.hasta + 1);
-      const reserve = heuristicPlan([{ id: "r", text: sub.map((u) => u.text).join(" "), start: sub[0]!.start, end: sub[sub.length - 1]!.end, words: sub.flatMap((u) => u.words) }], topic, sub);
-      return {
-        shots: reserve.shots.map((s) => ({ ...s, from: s.from + tramo.desde, to: s.to + tramo.desde })),
-        chapters: index === 0 ? reserve.chapters : [],
-      };
-    }
-  };
+  // 1. El guion entero en escenas (una idea cada una).
+  const plan = await planearEscenas(client, model, units, topic, usage).catch((err) => {
+    console.warn("[montajista] la division en escenas fallo:", err);
+    return null;
+  });
+  if (!plan) return reserva("la division en escenas fallo: plan heuristico");
+  let escenas = plan.escenas;
+  const issues = [...plan.issues];
 
-  const results = await Promise.all(tramos.map((t, i) => planTramo(t, i)));
-  if (results.every((r) => r.shots.length === 0)) {
-    const verified = verifyPlan(heuristicPlan(input.phrases, topic, units), units, style);
-    return { ...verified, units, source: "heuristic", usage, issues: ["montajista sin planos", ...verified.issues] };
+  // 2. Tomas y graficos, de a ~10 escenas, viendo las de antes y despues.
+  const tandas: EscenaPlan[][] = [];
+  for (let i = 0; i < escenas.length; i += ESCENAS_POR_TANDA) tandas.push(escenas.slice(i, i + ESCENAS_POR_TANDA));
+  const ultima = tandas[tandas.length - 1];
+  if (tandas.length > 1 && ultima && ultima.length <= 2) {
+    tandas.pop();
+    tandas[tandas.length - 1]!.push(...ultima);
   }
-  const verified = verifyPlan({ shots: results.flatMap((r) => r.shots), chapters: results.flatMap((r) => r.chapters) }, units, style);
-  tidyBoundaries(verified.shots, units);
-  const allReserve = issues.filter((i) => i.includes("reserva")).length === tramos.length;
-  return { ...verified, units, source: allReserve ? "heuristic" : "montajista", usage, issues: [`${tramos.length} tramos`, ...issues, ...verified.issues] };
+  // Vitrina: los tipos de grafico del estilo repartidos entre las tandas de
+  // los primeros 5 minutos, para que entre todas aparezcan casi todos.
+  const featured = showcaseAssignment(style, tandas.map((t) => units[t[0]!.from]!.start));
+  const results = await Promise.all(
+    tandas.map(async (tanda, index): Promise<{ shots: PlannedShot[]; chapters: MontajeChapter[]; campos: Map<number, Partial<EscenaPlan>> }> => {
+      const campos = new Map<number, Partial<EscenaPlan>>();
+      const desde = tanda[0]!.from;
+      const hasta = tanda[tanda.length - 1]!.to;
+      try {
+        const raw = await callTool(client, model, MAX_TOKENS, systemPrompt(style), PLAN_TOOL, tandaPrompt(units, escenas, tanda, index, tandas.length, topic, featured[index] ?? []), usage);
+        const parsed = parsePlan(raw, units);
+        for (const r of (raw?.escenas as Record<string, unknown>[] | undefined) ?? []) {
+          const e = tanda.find((x) => x.numero === Number(r.numero));
+          const c = camposBusqueda(r);
+          if (e && c.tituloVisual) campos.set(e.numero, c);
+        }
+        const shots = parsed.shots.filter((s) => s.to >= desde && s.from <= hasta);
+        if (shots.length === 0) throw new Error("sin tomas");
+        return { shots, chapters: parsed.chapters.filter((c) => c.desde >= desde && c.desde <= hasta), campos };
+      } catch (err) {
+        console.warn(`[montajista] tanda ${index + 1} fallo, va sin graficos:`, err);
+        issues.push(`tanda ${index + 1}: reserva (${(err as Error).message})`);
+        const sub = units.slice(desde, hasta + 1);
+        const r = heuristicPlan([{ id: "r", text: sub.map((u) => u.text).join(" "), start: sub[0]!.start, end: sub[sub.length - 1]!.end, words: sub.flatMap((u) => u.words) }], topic, sub);
+        return { shots: r.shots.map((s) => ({ ...s, from: s.from + desde, to: s.to + desde })), chapters: index === 0 ? r.chapters : [], campos };
+      }
+    })
+  );
+  escenas = escenas.map((e) => {
+    const c = results.map((r) => r.campos.get(e.numero)).find(Boolean);
+    if (!c) return e;
+    const { epoca, ...resto } = c;
+    // La epoca de la primera pasada ya paso el control de "dicha por la voz".
+    return { ...e, ...resto, ...(epoca !== undefined && e.epoca !== undefined ? { epoca } : {}), alternativas: c.alternativas?.length ? c.alternativas : e.alternativas };
+  });
+  const allReserve = issues.filter((i) => i.includes(": reserva")).length === tandas.length;
+  return cerrar(results.flatMap((r) => r.shots), escenas, results.flatMap((r) => r.chapters), allReserve ? "heuristic" : "montajista", [`${tandas.length} tandas`, ...issues]);
 }

@@ -1,7 +1,6 @@
 import { fetchWithTimeout } from "./http.js";
 import { envInt } from "./env.js";
 import { withRetry } from "./retry.js";
-import type { ShotClass } from "./documentalStyles.js";
 import { BLOCKED_TITLE } from "./youtubeSource.js";
 
 // Colecciones de archive.org con dominio publico curado (noticieros
@@ -47,6 +46,9 @@ export interface VisualCandidate {
   sheet_path?: string;
   // YouTube: esquina con un logo chico de canal; el tramo se recorta sin ella.
   logo_corner?: "tl" | "tr" | "bl" | "br";
+  // Donde esta el sujeto y que clase de imagen es (lo marca el juez).
+  caja?: { x: number; y: number; ancho: number; alto: number };
+  tipo_imagen?: string;
   width?: number;
   height?: number;
   title?: string;
@@ -478,6 +480,9 @@ async function searchArchiveOnce(terms: string, query: string, year: number | un
     // Remixes, peliculas y videos de fans subidos como "dominio publico" (en
     // la prueba entro el logo de un DJ).
     if (BLOCKED_TITLE.test(`${doc.title ?? ""} ${doc.identifier}`)) continue;
+    // NC y ND: bloqueadas (el canal monetiza), tambien en las colecciones curadas.
+    if (/licenses\/[a-z-]*(nc|nd)/i.test(doc.licenseurl ?? "")) continue;
+    const cc = /licenses\/(by-sa|by)\/(\d\.\d)/i.exec(doc.licenseurl ?? "");
     // MaV (clipArchivo): el titulo tiene que tener al menos la mitad de las
     // palabras buscadas; asi no entra un show brasileno buscando el Titanic.
     if (!titleMatchesHalf(`${doc.title ?? ""} ${doc.identifier.replace(/[-_]/g, " ")}`, terms)) continue;
@@ -497,7 +502,7 @@ async function searchArchiveOnce(terms: string, query: string, year: number | un
       ...(Number(mp4.length) > 0 ? { duration_seconds: Number(mp4.length) } : {}),
       ...(doc.title ? { title: doc.title } : {}),
       ...(meta.metadata?.creator ? { author: String(meta.metadata.creator).slice(0, 120) } : {}),
-      license: "Dominio público",
+      license: cc ? `CC ${cc[1]!.toUpperCase()} ${cc[2]}` : "Dominio público",
       ...(doc.licenseurl ? { license_url: doc.licenseurl } : {}),
       source_page: `https://archive.org/details/${doc.identifier}`,
       query,
@@ -505,45 +510,4 @@ async function searchArchiveOnce(terms: string, query: string, year: number | un
     if (results.length >= RESULTS) break;
   }
   return results;
-}
-
-// ---------- Cadena de fuentes por clase ----------
-
-export type SourceName = "wikidata" | "commons" | "wikipedia" | "openverse" | "archive" | "youtube" | "ai_image";
-
-export interface ShotSearch {
-  clase: ShotClass;
-  query: string;
-  entidad?: string;
-  anio?: number;
-  // Articulo de Wikipedia del tramo (montajista): sus imagenes son una fuente.
-  articulo?: string;
-}
-
-// Orden de fuentes para cada clase. SIN stock (Pexels, Unsplash y bancos
-// parecidos): en el documental no se usa en ningun paso (pedido del cliente,
-// 25/11/2026). youtube (solo con DOCUMENTAL_YOUTUBE=on, ver youtubeSource.ts):
-// como en MaV, es la fuente del metraje real y del lugar filmado. wikipedia:
-// las imagenes del articulo del tramo, si el montajista dio uno.
-export function sourceChain(search: ShotSearch, archiveFirst: boolean, youtube = false): SourceName[] {
-  const historic = search.anio !== undefined && search.anio < 1990;
-  const yt: SourceName[] = youtube ? ["youtube"] : [];
-  const wp: SourceName[] = search.articulo ? ["wikipedia"] : [];
-  switch (search.clase) {
-    case "persona":
-      return ["wikidata", "commons", ...wp, "openverse"];
-    case "lugar":
-      return historic ? ["commons", "archive", ...yt, ...wp, "openverse"] : [...yt, "commons", ...wp, "openverse"];
-    case "cosa":
-      return search.entidad ? ["wikidata", "commons", ...yt, ...wp, "openverse"] : ["commons", ...yt, ...wp, "openverse"];
-    case "metraje":
-      return archiveFirst || historic ? ["archive", ...yt, "commons", ...wp] : [...yt, "archive", "commons", ...wp];
-    // Mapa: no se busca nada (como MaV). Lleva el mapa animado (map_marker).
-    case "mapa":
-      return [];
-    case "grafico":
-    case "ambiente":
-    default:
-      return historic ? ["archive", "openverse", "commons", ...wp] : ["openverse", "commons", ...yt, ...wp];
-  }
 }
