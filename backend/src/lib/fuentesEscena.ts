@@ -44,7 +44,9 @@ export async function buscarEscena(
       const found = await searchCommonsImages(consulta);
       return e.tipoPreferido === "imagen" && e.entidad ? [...found.filter((c) => !NOT_A_PORTRAIT.test(c.title ?? "")), ...found.filter((c) => NOT_A_PORTRAIT.test(c.title ?? ""))] : found;
     },
-    wikipedia: () => (opts.primera && e.articulo ? searchWikipediaImages(e.articulo, wikis) : searchWikipediaByTopic(consulta, ["en", "es"])),
+    // Por tema: un solo articulo y sus 6 primeras imagenes (antes 2 articulos y
+    // hasta 24: 392 de 987 rechazos de San Juan venian de ahi).
+    wikipedia: async () => (opts.primera && e.articulo ? searchWikipediaImages(e.articulo, wikis) : (await searchWikipediaByTopic(consulta, ["en", "es"], 1)).slice(0, 6)),
     wikidata: async () => (opts.primera && e.entidad ? searchWikidataImage(e.entidad, opts.idioma) : []),
     openverse: () => searchOpenverseImages(consulta),
     archive: () => searchArchiveVideos(consulta, e.epoca, e.entidad),

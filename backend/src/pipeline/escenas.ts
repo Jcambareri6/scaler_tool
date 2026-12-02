@@ -268,17 +268,21 @@ export interface Caja {
   alto: number;
 }
 export type TipoImagen = "foto" | "mapa" | "diagrama" | "satelite" | "collage" | "captura";
+export type Certeza = "seguro" | "probable" | "no_se";
 export interface VeredictoEscena {
   index: number;
   code: string;
   puntaje: number;
-  seguro: boolean;
+  certeza: Certeza;
   texto: boolean;
   tipoImagen: TipoImagen;
   logoCorner?: string;
 }
 
 export const PUNTAJE_MINIMO = 50;
+// En una escena generica del lugar y la epoca alcanza con menos (San Juan,
+// 02/12/2026: lo del lugar correcto quedaba entre 35 y 49).
+export const PUNTAJE_MINIMO_GENERICA = 40;
 const PIDE_GRAFICO = /\b(map|maps|diagram|satellite|chart|plan|landsat)\b/i;
 
 // Texto, collages, capturas y el logo chico de esquina RESTAN puntos (vetan la
@@ -292,19 +296,25 @@ export function puntajeFinal(v: Pick<VeredictoEscena, "puntaje" | "texto" | "tip
   return Math.max(0, p);
 }
 
-// Aprobados, el mejor primero. En una escena especifica lo generico es una
-// falla y "no se" no alcanza; en una generica vale cualquier imagen del tema y
-// el lugar, pero "no se" pierde contra un candidato seguro.
+// Aprobados, el mejor primero (reglas de GoMotion):
+// - una contradiccion veta siempre (eso llega como codigo, no como "ok");
+// - en una escena especifica vale "seguro" o "probable" (el titulo o la fuente
+//   respaldan la identidad); lo generico ahi es una falla;
+// - en una generica vale material del lugar y la epoca, con cualquier certeza;
+// - "no se" pierde contra cualquier seguro o probable; entre los que quedan,
+//   gana el mejor puntaje.
 export function aprobados<T extends VeredictoEscena>(veredictos: T[], e: Pick<EscenaPlan, "especificidad" | "tituloVisual" | "tipoPreferido">, tipoDe: (index: number) => "VIDEO" | "IMAGE"): T[] {
   const quiere = e.tipoPreferido === "video" ? "VIDEO" : "IMAGE";
+  const generica = e.especificidad === "generica";
+  const minimo = generica ? PUNTAJE_MINIMO_GENERICA : PUNTAJE_MINIMO;
   const pasan = veredictos.filter((v) => {
-    if (v.code !== "ok" && !(v.code === "generico" && e.especificidad === "generica")) return false;
-    if (puntajeFinal(v, e.tituloVisual) < PUNTAJE_MINIMO) return false;
-    return v.seguro || e.especificidad === "generica";
+    if (v.code !== "ok" && !(v.code === "generico" && generica)) return false;
+    if (puntajeFinal(v, e.tituloVisual) < minimo) return false;
+    return generica || v.certeza !== "no_se";
   });
-  const seguros = pasan.filter((v) => v.seguro);
+  const firmes = pasan.filter((v) => v.certeza !== "no_se");
   const nota = (v: T) => puntajeFinal(v, e.tituloVisual) + (tipoDe(v.index) === quiere ? 5 : 0);
-  return (seguros.length ? seguros : pasan).sort((a, b) => nota(b) - nota(a));
+  return (firmes.length ? firmes : pasan).sort((a, b) => nota(b) - nota(a));
 }
 
 // ---------- Reparto del material entre las tomas ----------

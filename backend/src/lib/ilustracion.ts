@@ -3,8 +3,7 @@ import { getActiveProvider } from "./providers.js";
 import { isAdmin } from "./accounts.js";
 import { isMockMode } from "./mock.js";
 import { fetchWithTimeout } from "./http.js";
-import { runTool } from "../tools/index.js";
-import type { GenerateImageInput, GenerateImageOutput } from "../tools/generateImage.tool.js";
+import { generateImageTool } from "../tools/generateImage.tool.js";
 import type { VisualCandidate } from "./documentalSources.js";
 import type { EscenaPlan } from "../pipeline/escenas.js";
 
@@ -40,7 +39,14 @@ Responde SOLO JSON: {"tecnica": "medium and technique", "paleta": "color palette
     usage.qa_output = (usage.qa_output ?? 0) + message.usage.output_tokens;
     const text = message.content.map((b) => (b.type === "text" ? b.text : "")).join("");
     const raw = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as Partial<Record<keyof EstiloSerie, unknown>>;
-    const str = (v: unknown, d: string) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 200) : d);
+    // Hasta 500 caracteres y cortado en una oracion (con 200 quedaba "Sligh").
+    const str = (v: unknown, d: string) => {
+      if (typeof v !== "string" || !v.trim()) return d;
+      const t = v.trim();
+      if (t.length <= 500) return t;
+      const corte = t.slice(0, 500).lastIndexOf(".");
+      return corte > 100 ? t.slice(0, corte + 1) : t.slice(0, 500);
+    };
     return { tecnica: str(raw.tecnica, ESTILO_DE_RESERVA.tecnica), paleta: str(raw.paleta, ESTILO_DE_RESERVA.paleta), luz: str(raw.luz, ESTILO_DE_RESERVA.luz) };
   } catch (err) {
     console.warn(`[ilustracion] no se pudo definir el estilo, va el de reserva: ${(err as Error).message}`);
@@ -78,7 +84,9 @@ export async function ilustracionDisponible(userId: string): Promise<boolean> {
 }
 
 export async function generarIlustracion(prompt: string, e: Pick<EscenaPlan, "numero" | "tituloVisual">, ctx: { userId: string; jobId: string }): Promise<VisualCandidate> {
-  const image = await runTool<GenerateImageInput, GenerateImageOutput>("generate_image", { prompt }, ctx);
+  // generate_image no esta en el registro de tools (tools/index.ts): se llama
+  // directo. Sin esto ninguna ilustracion salia (San Juan, 02/12/2026).
+  const image = await generateImageTool.execute({ prompt }, ctx);
   return {
     provider: "ilustracion",
     external_id: `escena-${e.numero}-${Date.now()}`,

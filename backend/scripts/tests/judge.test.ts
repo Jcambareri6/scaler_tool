@@ -12,7 +12,7 @@ const r = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "raro", puntaje: 900
 assert.equal(r.length, 1, "no vio el 3");
 assert.equal(r[0]!.code, "generico");
 assert.equal(r[0]!.puntaje, 100);
-assert.equal(r[0]!.seguro, false, "sin \"seguro\" es no se");
+assert.equal(r[0]!.certeza, "no_se", "sin certeza es no se");
 console.log("veredictos OK");
 
 if (process.env.LIVE) {
@@ -27,7 +27,7 @@ if (process.env.LIVE) {
 
 // Vloggers y marcas de agua: el codigo descarta aunque el modelo los apruebe.
 {
-  const v = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "ok", puntaje: 95, seguro: true, camara: true }, { i: 2, codigo: "ok", puntaje: 95, seguro: true, marca: true }] }, 2, new Set([0, 1]));
+  const v = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "ok", puntaje: 95, certeza: "seguro", camara: true }, { i: 2, codigo: "ok", puntaje: 95, certeza: "seguro", marca: true }] }, 2, new Set([0, 1]));
   assert.deepEqual(v.map((x) => x.code), ["persona", "marca_agua"]);
   console.log("vloggers y marcas OK");
 }

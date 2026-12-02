@@ -569,9 +569,9 @@ export async function downloadYouTubeSegment(candidate: VisualCandidate, seconds
     await frenoYoutube.correr(() => downloadSection(candidate.url, start, length, raw));
     anotarTramo("yt-dlp", Date.now() - t0);
   }
-  await cleanSegment(raw, needed, out, candidate.logo_corner);
+  const limpio = await cleanSegment(raw, needed, out, candidate.logo_corner);
   await rm(raw, { force: true }).catch(() => undefined);
-  return out;
+  return limpio;
 }
 
 // Tramo de un video ya bajado (Apify): corte sin recodificar; cleanSegment
@@ -623,7 +623,11 @@ export function cornerCrop(corner: "tl" | "tr" | "bl" | "br" | undefined): strin
   return `crop=trunc(iw*0.84/2)*2:trunc(ih*0.84/2)*2:${x}:${y}`;
 }
 
-async function cleanSegment(raw: string, needed: number, out: string, logoCorner?: "tl" | "tr" | "bl" | "br"): Promise<void> {
+// Devuelve el clip limpio (.mp4) o, si el tramo es una imagen quieta, un
+// cuadro (.jpg): los videos hechos con fotos de archivo (las de 1943 de "Dos
+// pueblos SEPULTADOS") eran justo lo mejor y se descartaban. Placas, negro y
+// texto los descartan despues el brillo y el juez.
+export async function cleanSegment(raw: string, needed: number, out: string, logoCorner?: "tl" | "tr" | "bl" | "br"): Promise<string> {
   if (!ffmpegPath) throw new Error("ffmpeg-static no resolvio el binario");
   const probe = await runCapture(ffmpegPath, ["-hide_banner", "-i", raw, "-an", "-vf", "blackdetect=d=0.03:pix_th=0.10,select='gt(scene,0.22)',showinfo", "-f", "null", "-"], 90_000);
   // Imagen quieta (MaV: freezedetect) y barras negras (cropdetect), en otra pasada.
@@ -650,9 +654,16 @@ async function cleanSegment(raw: string, needed: number, out: string, logoCorner
   const take = Math.min(len, needed);
   const from = len > needed ? Math.max(pick.a, Math.min(center - needed / 2, pick.b - needed)) : pick.a;
   const slow = take < needed ? Math.min(2, needed / take) : 1; // 0,5x como minimo
-  if (frozenShare(still, from, from + take, dur) > 0.8) throw new Error("el tramo es una imagen fija (mas del 80 % quieto)");
   const crop = barsCrop(still);
   const logo = cornerCrop(logoCorner);
+  if (frozenShare(still, from, from + take, dur) > 0.8) {
+    const jpg = out.replace(/\.mp4$/i, ".jpg");
+    const vf = [...(crop ? [crop] : []), ...(logo ? [logo] : [])];
+    await runCapture(ffmpegPath, ["-y", "-hide_banner", "-loglevel", "error", "-ss", (from + take / 2).toFixed(2), "-i", raw, "-frames:v", "1", ...(vf.length ? ["-vf", vf.join(",")] : []), "-q:v", "2", jpg], 60_000);
+    // Negro, placas y texto los descartan despues el brillo y el juez.
+    if ((await stat(jpg)).size < 1_500) throw new Error("la foto del tramo quieto quedo vacia");
+    return jpg;
+  }
   const filters = [...(crop ? [crop] : []), ...(logo ? [logo] : []), ...(slow > 1 ? [`setpts=${slow.toFixed(3)}*PTS`] : [])];
   await runCapture(
     ffmpegPath,
@@ -663,6 +674,7 @@ async function cleanSegment(raw: string, needed: number, out: string, logoCorner
   );
   const info = await stat(out);
   if (info.size < 30_000) throw new Error("el tramo limpio quedo vacio");
+  return out;
 }
 
 // ---------- Momento guiado por subtitulos (MaV: youtubePlano, yt:281-308) ----------
@@ -838,11 +850,12 @@ async function downloadSectionOnce(url: string, start: number, length: number, o
 }
 
 export async function uploadYouTubeSegment(localPath: string, candidate: VisualCandidate, projectId: string): Promise<string> {
+  const foto = /\.jpe?g$/i.test(localPath);
   return uploadPublicFile({
     bucket: "scene-uploads",
     r2Prefix: "skaler-media",
-    path: `${projectId}/youtube-${candidate.external_id}-${Date.now()}.mp4`,
-    contentType: "video/mp4",
+    path: `${projectId}/youtube-${candidate.external_id}-${Date.now()}.${foto ? "jpg" : "mp4"}`,
+    contentType: foto ? "image/jpeg" : "video/mp4",
     body: localPath,
   });
 }

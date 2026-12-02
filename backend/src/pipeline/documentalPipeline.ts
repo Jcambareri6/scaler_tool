@@ -850,6 +850,21 @@ export async function runDocumentalMontaje(ctx: DocumentalContext): Promise<void
       idioma: lang,
       limite: 0,
       ilustraciones: { generadas: 0, aprobadas: 0 },
+      // El detalle de cada escena se guarda apenas se resuelve (antes solo al
+      // final: con la corrida a mitad no habia como ver por que fallaba).
+      guardarParcial: (() => {
+        let cola = Promise.resolve();
+        return () => {
+          cola = cola.then(async () => {
+            const { error } = await supabase
+              .from("video_projects")
+              .update({ documental_plan: { parcial: true, actualizado: new Date().toISOString(), estilo_ilustraciones: estilo, escenas: estados.map((x) => x.audit) } })
+              .eq("id", ctx.projectId);
+            if (error) throw new Error(error.message);
+          });
+          return cola;
+        };
+      })(),
     };
     const r = res;
     await medir("busqueda", () =>

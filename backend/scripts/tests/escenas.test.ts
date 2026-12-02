@@ -136,7 +136,8 @@ const unidades = (n: number, seg = 0.5): Phrase[] => Array.from({ length: n }, (
 
 // ---------- 3. Exigencia por especificidad ----------
 {
-  const v = (index: number, code: string, puntaje: number, seguro: boolean, extra = {}) => ({ index, code, puntaje, seguro, texto: false, tipoImagen: "foto" as const, ...extra });
+  type C = "seguro" | "probable" | "no_se";
+  const v = (index: number, code: string, puntaje: number, certeza: C | boolean, extra = {}) => ({ index, code, puntaje, certeza: (certeza === true ? "seguro" : certeza === false ? "no_se" : certeza) as C, texto: false, tipoImagen: "foto" as const, ...extra });
   const esp = { especificidad: "especifica" as const, tituloVisual: "Paricutin volcano eruption 1943", tipoPreferido: "imagen" as const };
   const gen = { ...esp, especificidad: "generica" as const };
   const foto = () => "IMAGE" as const;
@@ -146,10 +147,19 @@ const unidades = (n: number, seg = 0.5): Phrase[] => Array.from({ length: n }, (
     assert.deepEqual(aprobados([v(0, code, 99, true)], esp, foto), []);
     assert.deepEqual(aprobados([v(0, code, 99, true)], gen, foto), [], `${code}: tampoco en una generica`);
   }
-  // "No se" pierde contra un candidato seguro; en una especifica no alcanza.
+  // "No se" pierde contra cualquier seguro o probable; en una especifica no alcanza.
   assert.deepEqual(aprobados([v(0, "ok", 99, false), v(1, "ok", 60, true)], gen, foto).map((x) => x.index), [1]);
+  assert.deepEqual(aprobados([v(0, "ok", 99, "no_se"), v(1, "ok", 55, "probable")], gen, foto).map((x) => x.index), [1]);
   assert.deepEqual(aprobados([v(0, "ok", 99, false)], esp, foto), []);
   assert.equal(aprobados([v(0, "ok", 70, false)], gen, foto).length, 1);
+  // "Probable" vale en una especifica (el titulo o la fuente respaldan), sin contradiccion.
+  assert.deepEqual(aprobados([v(0, "ok", 60, "probable")], esp, foto).map((x) => x.index), [0]);
+  assert.deepEqual(aprobados([v(0, "ok", 60, "probable"), v(1, "ok", 80, "probable")], esp, foto).map((x) => x.index), [1, 0], "entre los sin veto, gana el mejor");
+  assert.deepEqual(aprobados([v(0, "equivocado", 90, "probable")], esp, foto), [], "una contradiccion veta siempre");
+  // Generica del lugar y la epoca: con 40 alcanza; con menos, no.
+  assert.equal(aprobados([v(0, "generico", 42, "no_se")], gen, foto).length, 1);
+  assert.equal(aprobados([v(0, "generico", 35, "seguro")], gen, foto).length, 0);
+  assert.equal(aprobados([v(0, "ok", 45, "seguro")], esp, foto).length, 0, "en una especifica sigue el minimo de 50");
   // Texto, collages y capturas restan puntos; el mejor puntaje gana.
   assert.equal(puntajeFinal({ puntaje: 80, texto: true, tipoImagen: "foto" }, "x"), 60);
   assert.equal(puntajeFinal({ puntaje: 80, texto: false, tipoImagen: "collage" }, "x"), 55);
@@ -160,11 +170,11 @@ const unidades = (n: number, seg = 0.5): Phrase[] => Array.from({ length: n }, (
   // Lo que el codigo hace cumplir: camara, marca y contradicciones VETAN.
   const raw = {
     veredictos: [
-      { i: 1, codigo: "ok", puntaje: 99, seguro: true, camara: true },
-      { i: 2, codigo: "ok", puntaje: 99, seguro: true, marca: true },
-      { i: 3, codigo: "ok", puntaje: 99, seguro: true, contradice: "pais", motivo: "Peru" },
-      { i: 4, codigo: "texto", puntaje: 90, seguro: true },
-      { i: 5, codigo: "ok", puntaje: 90, seguro: true, tipo: "mapa", caja: { x: 0.2, y: 0.3, ancho: 0.4, alto: 0.4 }, cuadro: 2, cuadros_ok: [2, 3] },
+      { i: 1, codigo: "ok", puntaje: 99, certeza: "seguro", camara: true },
+      { i: 2, codigo: "ok", puntaje: 99, certeza: "seguro", marca: true },
+      { i: 3, codigo: "ok", puntaje: 99, certeza: "probable", contradice: "lugar", motivo: "altar del pueblo nuevo" },
+      { i: 4, codigo: "texto", puntaje: 90, certeza: "seguro" },
+      { i: 5, codigo: "ok", puntaje: 90, certeza: "seguro", tipo: "mapa", caja: { x: 0.2, y: 0.3, ancho: 0.4, alto: 0.4 }, cuadro: 2, cuadros_ok: [2, 3] },
       { i: 9, codigo: "ok" },
     ],
   };
@@ -173,6 +183,14 @@ const unidades = (n: number, seg = 0.5): Phrase[] => Array.from({ length: n }, (
   assert.ok(pv[3]!.texto, "texto resta puntos, no veta");
   assert.equal(pv[4]!.tipoImagen, "mapa");
   assert.deepEqual(pv[4]!.caja, { x: 0.2, y: 0.3, ancho: 0.4, alto: 0.4 });
+  assert.equal(pv[2]!.certeza, "probable");
+  // Gente a camara en ALGUNOS cuadros de una hoja: caen esos cuadros, no el video.
+  const hoja = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "ok", puntaje: 85, certeza: "probable", camara: false, cuadros_camara: [2, 7], cuadro: 2, cuadros_ok: [2, 6, 7, 9] }] }, 1, new Set([0]));
+  assert.equal(hoja[0]!.code, "ok");
+  assert.equal(hoja[0]!.frame, 6, "el cuadro con gente a camara no se usa");
+  assert.deepEqual(hoja[0]!.goodFrames, [6, 9]);
+  const toda = parseSceneVerdicts({ veredictos: [{ i: 1, codigo: "ok", puntaje: 85, certeza: "seguro", camara: true, cuadros_camara: [1, 2, 3] }] }, 1, new Set([0]));
+  assert.equal(toda[0]!.code, "persona", "en todos los cuadros: veta");
   // El juez recibe la narracion COMPLETA de la escena.
   const largo = "palabra ".repeat(120).trim();
   const ctx = shotContext({ frase: largo, clase: "metraje", sujeto: "x", tituloVisual: "Paricutin cone", especificidad: "especifica", lugarEscena: "Michoacán" });

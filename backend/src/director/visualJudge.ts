@@ -7,7 +7,7 @@ import { withRetry } from "../lib/retry.js";
 import { WIKIMEDIA_UA, type VisualCandidate } from "../lib/documentalSources.js";
 import type { ShotClass } from "../lib/documentalStyles.js";
 import { epochLine, type ShotEpoch } from "../lib/epoca.js";
-import { aprobados, cajaDe, type Caja, type EscenaPlan, type Especificidad, type TipoImagen } from "../pipeline/escenas.js";
+import { aprobados, cajaDe, type Caja, type Certeza, type EscenaPlan, type Especificidad, type TipoImagen } from "../pipeline/escenas.js";
 import { ffmpegForNetwork } from "../lib/ffmpegBin.js";
 import { youtubeContactSheet, youtubeQuickSheet } from "../lib/youtubeSource.js";
 
@@ -98,10 +98,12 @@ export interface CandidateVerdict {
 // Veredicto de un candidato de una escena.
 export interface SceneVerdict extends CandidateVerdict {
   puntaje: number;
-  // false = "no se": pierde contra un candidato seguro.
-  seguro: boolean;
+  // "no_se" pierde contra cualquier seguro o probable.
+  certeza: Certeza;
   texto: boolean;
   tipoImagen: TipoImagen;
+  // Hoja de YouTube: cuadros con gente a camara (no se usan).
+  camaraCuadros?: number[];
   // Donde esta el sujeto (recortes por posicion).
   caja?: Caja;
 }
@@ -124,13 +126,14 @@ const SYSTEM = `Sos el JUEZ VISUAL de un documental. Te paso candidatos (fotos o
 La pregunta: ¿el sujeto narrado se VE en la imagen, con la identidad, la epoca y la accion correctas?
 
 Exigencia:
-- Escena ESPECIFICA (nombra una persona, un lugar, un objeto, un hecho o una fecha): tiene que ser ESE sujeto. Otra cosa parecida es "equivocado"; una imagen del tema que podria ir en cualquier video es "generico" y en una escena especifica es una falla, por linda que sea.
-- Escena GENERICA: sirve (ok) cualquier imagen del TEMA y del LUGAR de la escena. Nunca de otro pais ni de otra epoca.
+- Escena ESPECIFICA (un sujeto reconocible del que existen fotos o videos: una persona, un edificio, un lugar, un objeto, un hecho con registro): tiene que ser ESE sujeto. Otra cosa parecida es "equivocado"; una imagen del tema que podria ir en cualquier video es "generico" y en una escena especifica es una falla, por linda que sea.
+- Escena GENERICA (del lugar y la epoca: algo que nadie fotografio, como unos temblores, un sendero, una decision o una asamblea): sirve (ok) una imagen del MISMO lugar y la MISMA epoca de la escena, aunque no muestre la accion exacta; el puntaje mide que tan claro es el lugar. Nunca de otro pais ni de otra epoca.
 
 Reglas:
 - El TITULO del archivo es evidencia, no prueba: decidi por lo que se ve. Apoya una identidad que la imagen no contradice; no hace visible lo que no esta en el cuadro. Si nombra otro lugar u otro hecho, es "equivocado".
 - UNA contradiccion veta: persona, epoca, lugar, pais o accion equivocados. El significado le gana a la belleza.
-- "seguro": true solo si lo que se ve (con el titulo como apoyo) alcanza para afirmar que es ese sujeto. Si no alcanza, false: "no se" es una respuesta honesta.
+- Lugares con el mismo nombre son DISTINTOS: un pueblo viejo (sepultado, abandonado, en ruinas) y el pueblo nuevo que lo reemplazo no son el mismo lugar. Mostrar el del pueblo nuevo (su iglesia, su altar, sus calles) en una escena del viejo, o al reves, es una contradiccion de lugar y de epoca.
+- "certeza", en tres niveles: "seguro" si lo que se ve alcanza para afirmar que es ese sujeto; "probable" si lo que se ve es compatible y el TITULO o la FUENTE del archivo respaldan la identidad (Commons "Paricutin 1943" y se ve un volcan en erupcion), sin ninguna contradiccion; "no_se" si no hay como saberlo. "no se" es una respuesta honesta.
 - Metaforas y comparaciones: se muestra el sujeto real, nunca el objeto de la comparacion ("el doble que Paris" no es Paris; "la riqueza se siembra" no es una siembra).
 - Un video se juzga por sus cuadros: si ninguno muestra al sujeto, el video tampoco.
 - "Era" y "TODAY": usalos para el codigo epoca. Sin linea Era, no marques epoca.
@@ -148,7 +151,7 @@ Codigos por candidato:
 En CADA candidato contesta tambien, mirando todos sus cuadros:
 - "puntaje": 0 a 100, que tan bien muestra al sujeto de ESTA escena (100 = exactamente eso, claro y limpio).
 - "contradice": null, o cual de estas contradice: "persona", "epoca", "lugar", "pais", "accion".
-- "camara": true si alguien mira, posa o habla a camara (vlogger, selfie, presentador, turista posando).
+- "camara": true si alguien mira, posa o habla a camara HOY (vlogger, selfie, presentador, entrevistado, turista posando). Un retrato o una foto de grupo de ARCHIVO (gente de 1940 posando para el fotografo) no es "camara". En una HOJA de varios cuadros, pone en "cuadros_camara" los cuadros donde pasa, nunca los incluyas en "cuadro" ni en "cuadros_ok", y marca "camara": true solo si pasa en TODOS los cuadros utiles.
 - "marca": true si hay una MARCA DE AGUA de verdad: de agencia, un logo o texto semitransparente encima, un logo grande o en el centro, o el nombre de un canal escrito sobre la imagen.
 - "logo_esquina": si lo UNICO que hay es un logo CHICO (menos de un sexto del ancho) en UNA esquina: "tl", "tr", "bl" o "br"; si no, null. No lo cuentes como marca.
 - "texto": true si tiene texto, subtitulos o graficos quemados encima (un cartel que es parte de la escena no cuenta).
@@ -157,7 +160,7 @@ En CADA candidato contesta tambien, mirando todos sus cuadros:
 
 Antes de los veredictos escribi "justificacion": 1 o 2 frases con el POR QUE (por que ese frente a los otros, o por que ninguno y que tendria que verse). Queda guardada para la auditoria.
 
-Responde SOLO con JSON: {"justificacion": "...", "elegido": numero|null, "veredictos": [{"i": numero, "codigo": "...", "puntaje": numero, "seguro": true|false, "contradice": null|"...", "motivo": "corto", "camara": true|false, "marca": true|false, "logo_esquina": null|"tl"|"tr"|"bl"|"br", "texto": true|false, "tipo": "...", "caja": {...}|null, "cuadro": numero, "cuadros_ok": [numeros] (estos dos solo en hojas de cuadros de YouTube)}]}`;
+Responde SOLO con JSON: {"justificacion": "...", "elegido": numero|null, "veredictos": [{"i": numero, "codigo": "...", "puntaje": numero, "certeza": "seguro"|"probable"|"no_se", "contradice": null|"...", "motivo": "corto", "camara": true|false, "marca": true|false, "logo_esquina": null|"tl"|"tr"|"bl"|"br", "texto": true|false, "tipo": "...", "caja": {...}|null, "cuadro": numero, "cuadros_ok": [numeros], "cuadros_camara": [numeros] (estos tres solo en hojas de cuadros de YouTube)}]}`;
 
 // Ilustracion de la serie (ultimo recurso): no es material real y no se juzga
 // como tal, pero tiene que ser de la escena, sin anacronismos y sin texto.
@@ -167,7 +170,7 @@ const SYSTEM_ILUSTRACION = `Sos el JUEZ VISUAL de un documental. Este candidato 
 - tiene CUALQUIER texto, letrero, rotulo, firma o logo: "texto";
 - muestra un rostro reconocible de una persona real, o se presenta como su retrato: "persona";
 - tiene deformaciones evidentes (manos, caras u objetos imposibles): "oscuro".
-Si no, "ok". Contesta con el mismo JSON que siempre, un veredicto: {"justificacion": "...", "elegido": 1|null, "veredictos": [{"i": 1, "codigo": "...", "puntaje": 0-100, "seguro": true|false, "contradice": null, "motivo": "corto", "camara": false, "marca": false, "logo_esquina": null, "texto": true|false, "tipo": "foto", "caja": {"x": , "y": , "ancho": , "alto": }|null}]}`;
+Si no, "ok". Contesta con el mismo JSON que siempre, un veredicto: {"justificacion": "...", "elegido": 1|null, "veredictos": [{"i": 1, "codigo": "...", "puntaje": 0-100, "certeza": "seguro"|"probable"|"no_se", "contradice": null, "motivo": "corto", "camara": false, "marca": false, "logo_esquina": null, "texto": true|false, "tipo": "foto", "caja": {"x": , "y": , "ancho": , "alto": }|null}]}`;
 
 // Tope por ffmpeg: leyendo un clip remoto, si el CDN deja de responder
 // (paso con cdn.pixabay.com) ffmpeg espera para siempre y traba el plano.
@@ -241,6 +244,12 @@ export async function candidateThumbnail(candidate: VisualCandidate, workDir: st
     delete candidate.sheet_times;
   }
   try {
+    // Foto LOCAL (foto de archivo sacada de un tramo de YouTube): se achica
+    // directo, no hay nada que bajar.
+    if (candidate.type === "IMAGE" && !/^https?:\/\//.test(candidate.url)) {
+      await runFfmpeg(["-y", "-i", candidate.url, "-vf", "scale=480:-2", "-frames:v", "1", "-q:v", "4", out]);
+      return out;
+    }
     const primary = candidate.thumb_url ?? (candidate.type === "IMAGE" ? candidate.url : null);
     if (primary) {
       const download = (src: string) =>
@@ -326,6 +335,7 @@ function parseJson(text: string): Record<string, unknown> {
   throw new Error("el juez no devolvio JSON completo");
 }
 
+const CERTEZAS: Certeza[] = ["seguro", "probable", "no_se"];
 const TIPOS: TipoImagen[] = ["foto", "mapa", "diagrama", "satelite", "collage", "captura"];
 const CONTRADICE: Record<string, QaCode> = { persona: "persona", epoca: "epoca", lugar: "equivocado", pais: "equivocado", accion: "equivocado" };
 
@@ -346,6 +356,7 @@ export function parseSceneVerdicts(raw: Record<string, unknown>, count: number, 
       code = contra;
       reason = `contradice (${String(v.contradice)}): ${reason}`.slice(0, 200);
     }
+    const camaraCuadros = Array.isArray(v.cuadros_camara) ? (v.cuadros_camara as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 16) : [];
     if (v.camara === true) {
       code = "persona";
       reason = `alguien a camara (vlogger/selfie/presentador): ${reason}`.slice(0, 200);
@@ -355,7 +366,8 @@ export function parseSceneVerdicts(raw: Record<string, unknown>, count: number, 
     }
     const corner = ["tl", "tr", "bl", "br"].includes(String(v.logo_esquina)) ? (String(v.logo_esquina) as LogoCorner) : undefined;
     const frame = Number(v.cuadro);
-    const goodFrames = Array.isArray(v.cuadros_ok) ? [...new Set((v.cuadros_ok as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 16))] : [];
+    // Gente a camara en ALGUNOS cuadros de una hoja: se descartan esos cuadros, no el video.
+    const goodFrames = Array.isArray(v.cuadros_ok) ? [...new Set((v.cuadros_ok as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 16 && !camaraCuadros.includes(n)))] : [];
     const puntaje = Number(v.puntaje);
     const caja = cajaDe(v.caja);
     out.push({
@@ -363,11 +375,13 @@ export function parseSceneVerdicts(raw: Record<string, unknown>, count: number, 
       code,
       reason,
       puntaje: Number.isFinite(puntaje) ? Math.max(0, Math.min(100, puntaje)) : 0,
-      seguro: v.seguro === true,
+      // Compatibilidad: "seguro: true" de un juez viejo cuenta como seguro.
+      certeza: CERTEZAS.includes(v.certeza as Certeza) ? (v.certeza as Certeza) : v.seguro === true ? "seguro" : "no_se",
+      ...(camaraCuadros.length ? { camaraCuadros } : {}),
       texto,
       tipoImagen: TIPOS.includes(v.tipo as TipoImagen) ? (v.tipo as TipoImagen) : "foto",
       ...(caja ? { caja } : {}),
-      ...(Number.isInteger(frame) && frame >= 1 && frame <= 16 ? { frame } : {}),
+      ...(Number.isInteger(frame) && frame >= 1 && frame <= 16 && !camaraCuadros.includes(frame) ? { frame } : goodFrames[0] !== undefined ? { frame: goodFrames[0] } : {}),
       ...(goodFrames.length ? { goodFrames } : {}),
       ...(corner ? { logoCorner: corner } : {}),
     });
@@ -420,7 +434,7 @@ export async function judgeScene(
 ): Promise<SceneJudgeResult> {
   const thumbs = await Promise.all(candidates.map((c, i) => candidateThumbnail(c, workDir, `${Date.now()}-${Math.random().toString(36).slice(2)}-${i}`)));
   const seen = new Set(thumbs.flatMap((t, i) => (t ? [i] : [])));
-  const sinVer = (index: number): SceneVerdict => ({ index, code: "sin_ver", reason: "no se pudo ver", puntaje: 0, seguro: false, texto: false, tipoImagen: "foto" });
+  const sinVer = (index: number): SceneVerdict => ({ index, code: "sin_ver", reason: "no se pudo ver", puntaje: 0, certeza: "no_se", texto: false, tipoImagen: "foto" });
   if (seen.size === 0) return { aprobados: [], elegido: null, verdicts: candidates.map((_, i) => sinVer(i)) };
   const content: Anthropic.ContentBlockParam[] = [];
   for (const [i, thumb] of thumbs.entries()) {

@@ -54,7 +54,7 @@ export interface Material {
   cand: VisualCandidate;
   // Duracion real del archivo (solo video).
   segundos?: number;
-  veredicto: Pick<SceneVerdict, "reason" | "puntaje" | "seguro" | "tipoImagen" | "caja">;
+  veredicto: Pick<SceneVerdict, "reason" | "puntaje" | "certeza" | "tipoImagen" | "caja">;
   consulta: string;
 }
 
@@ -73,8 +73,9 @@ export interface EscenaAudit {
   tomas: number[];
   candidatos_por_fuente: Record<string, number>;
   rondas: { consulta: string; por_fuente: Record<string, number>; al_juez: number; aprobados: number; justificacion?: string }[];
-  rechazos: { fuente: string; id: string; codigo: string; motivo: string; puntaje: number }[];
-  elegidos: { fuente: string; id: string; tipo: string; url: string; titulo?: string; puntaje: number; seguro: boolean; tipo_imagen: string; por_que: string; consulta: string }[];
+  // Cada candidato rechazado, con el titulo de su archivo y la certeza del juez.
+  rechazos: { fuente: string; id: string; titulo?: string; codigo: string; certeza?: string; motivo: string; puntaje: number }[];
+  elegidos: { fuente: string; id: string; tipo: string; url: string; titulo?: string; puntaje: number; certeza: string; tipo_imagen: string; por_que: string; consulta: string }[];
   resultado: "real" | "ilustracion" | "niebla" | "mapa" | "pendiente";
   ilustracion: boolean;
   intentos_ilustracion: string[];
@@ -104,6 +105,8 @@ export interface Resolucion {
   idioma: "es" | "en";
   limite: number;
   ilustraciones: { generadas: number; aprobadas: number };
+  // Guarda el detalle de las escenas apenas se resuelve cada una.
+  guardarParcial?: () => Promise<void>;
 }
 
 export function contextosDeEscenas(estados: EscenaEstado[], titulo: string | undefined, lugarHistoria: string | undefined): Resolucion["contextos"] {
@@ -254,8 +257,11 @@ async function tramoDeYouTube(r: Resolucion, e: EscenaEstado, pick: VisualCandid
     anotarBajada(r.ctx, medida, Date.now() - desde);
   }
   try {
-    const dur = await probeSeconds(local);
-    const clip: VisualCandidate = { ...pick, url: local, duration_seconds: dur ?? segundos, video_seconds: pick.video_seconds ?? pick.duration_seconds ?? 0 };
+    // Un tramo quieto que es una foto de archivo llega como .jpg: va como foto
+    // (con movimiento de camara en el render), no como clip.
+    const foto = /\.jpe?g$/i.test(local);
+    const dur = foto ? null : await probeSeconds(local);
+    const clip: VisualCandidate = { ...pick, type: foto ? "IMAGE" : "VIDEO", url: local, duration_seconds: dur ?? segundos, video_seconds: pick.video_seconds ?? pick.duration_seconds ?? 0, ...(foto ? { tipo_imagen: "foto_de_archivo" } : {}) };
     delete clip.thumb_url;
     delete clip.sheet_times;
     delete clip.sheet_path;
@@ -266,11 +272,12 @@ async function tramoDeYouTube(r: Resolucion, e: EscenaEstado, pick: VisualCandid
       const mal = check.verdicts[0];
       r.descartes.rechazarTramo(id, t0);
       if (mal?.code === "ficcion") r.descartes.rechazarVideo(id, mal.reason);
-      if (mal) e.audit.rechazos.push({ fuente: "youtube", id: `${id}@${Math.round(t0)}`, codigo: mal.code, motivo: mal.reason, puntaje: mal.puntaje });
+      if (mal) e.audit.rechazos.push({ fuente: "youtube", id: `${id}@${Math.round(t0)}`, ...(pick.title ? { titulo: pick.title.slice(0, 120) } : {}), codigo: mal.code, certeza: mal.certeza, motivo: mal.reason, puntaje: mal.puntaje });
       e.audit.registro.push(`${donde}: tramo rechazado (${mal ? `${mal.code}: ${mal.reason}` : "sin veredicto"})`);
       return null;
     }
     const url = await uploadYouTubeSegment(local, pick, r.ctx.projectId);
+    if (foto) e.audit.registro.push(`${donde}: foto de archivo (imagen fija), se usa como foto`);
     return { cand: { ...clip, url, external_id: `${id}@t${Math.round(t0)}`, ...(t !== undefined ? { yt_start: t } : {}) }, ...(dur ? { segundos: dur } : {}), veredicto: v, consulta: pick.query };
   } catch (err) {
     e.audit.registro.push(`${donde}: fallo (${(err as Error).message.slice(0, 120)})`);
@@ -391,7 +398,7 @@ async function ronda(r: Resolucion, e: EscenaEstado, consulta: string, primera: 
   for (const v of res.verdicts) {
     if (ok.has(v.index)) continue;
     const c = b.candidatos[v.index]!;
-    e.audit.rechazos.push({ fuente: fuenteDe(c), id: c.external_id, codigo: v.code === "ok" ? "puntaje_o_duda" : v.code, motivo: v.reason, puntaje: v.puntaje });
+    e.audit.rechazos.push({ fuente: fuenteDe(c), id: c.external_id, ...(c.title ? { titulo: c.title.slice(0, 120) } : {}), codigo: v.code === "ok" ? "puntaje_o_duda" : v.code, certeza: v.certeza, motivo: v.reason, puntaje: v.puntaje });
     // Lo rechazado no vuelve: para todo el video si es propio de la imagen.
     if (v.code === "ficcion" && c.provider === "youtube") r.descartes.rechazarVideo(c.external_id, v.reason);
     else if (RECHAZO_PROPIO.has(v.code) || v.code === "ficcion") r.descartes.rechazar(c);
@@ -488,7 +495,7 @@ export async function resolverEscena(r: Resolucion, e: EscenaEstado, todas: Shot
     url: m.cand.url,
     ...(m.cand.title ? { titulo: m.cand.title } : {}),
     puntaje: puntajeFinal({ puntaje: m.veredicto.puntaje, texto: false, tipoImagen: m.veredicto.tipoImagen }, e.plan.tituloVisual),
-    seguro: m.veredicto.seguro,
+    certeza: m.veredicto.certeza,
     tipo_imagen: m.veredicto.tipoImagen,
     por_que: m.veredicto.reason,
     consulta: m.consulta,
@@ -573,6 +580,7 @@ export async function resolverTodas(r: Resolucion, estados: EscenaEstado[], toda
       if (e.audit.resultado === "pendiente") e.audit.resultado = "niebla";
     });
     done += 1;
+    await r.guardarParcial?.().catch((err) => console.warn(`[escena ${e.plan.numero}] no se pudo guardar el detalle: ${(err as Error).message}`));
     const ok = e.audit.resultado;
     console.log(`[escena ${e.plan.numero}] "${e.plan.tituloVisual}" (${e.plan.especificidad}): ${ok}${e.audit.elegidos.length ? ` <- ${e.audit.elegidos.map((x) => x.fuente).join(", ")}` : ""}`);
     await onProgress(done);
