@@ -127,7 +127,7 @@ La pregunta: ¿el sujeto narrado se VE en la imagen, con la identidad, la epoca 
 
 Exigencia:
 - Escena ESPECIFICA (un sujeto reconocible del que existen fotos o videos: una persona, un edificio, un lugar, un objeto, un hecho con registro): tiene que ser ESE sujeto. Otra cosa parecida es "equivocado"; una imagen del tema que podria ir en cualquier video es "generico" y en una escena especifica es una falla, por linda que sea.
-- Escena GENERICA (del lugar y la epoca: algo que nadie fotografio, como unos temblores, un sendero, una decision o una asamblea): sirve (ok) una imagen del MISMO lugar y la MISMA epoca de la escena, aunque no muestre la accion exacta; el puntaje mide que tan claro es el lugar. Nunca de otro pais ni de otra epoca.
+- Escena GENERICA (algo que nadie fotografio con nombre y apellido: unos temblores, un sendero, un aserradero, una asamblea, un incendio, un campo): como dice GoMotion, si la frase dice "una capsula", sirve cualquier capsula. Sirve (ok) una imagen que muestre el TIPO de cosa, lugar o accion de la escena (un aserradero, un vivero de pinos, un incendio forestal, una reunion de vecinos, un campo seco, una procesion), aunque no se pueda saber donde se saco. NO le pidas rasgos del lugar: el puntaje mide que tan bien se ve ese tipo de cosa y que tan limpia esta la imagen, no si se reconoce el lugar. Tambien sirve una imagen del mismo lugar de la escena aunque no muestre la accion exacta. Solo la veta una contradiccion VISIBLE: un lugar RECONOCIBLE de otro pais (un monumento, carteles en otro idioma, nieve en una escena de tierra caliente) o algo claramente de otra epoca (autos, celulares, ropa o edificios modernos en una escena historica). Un paisaje, un bosque o una roca sin nada moderno no contradicen la epoca.
 
 Reglas:
 - El TITULO del archivo es evidencia, no prueba: decidi por lo que se ve. Apoya una identidad que la imagen no contradice; no hace visible lo que no esta en el cuadro. Si nombra otro lugar u otro hecho, es "equivocado".
@@ -139,11 +139,11 @@ Reglas:
 - "Era" y "TODAY": usalos para el codigo epoca. Sin linea Era, no marques epoca.
 
 Codigos por candidato:
-- ok: se ve el sujeto (especifica) o el tema y el lugar (generica).
-- generico: del tema o de relleno, pero no es el sujeto.
-- equivocado: otra cosa, otro lugar, otro pais u otro hecho.
+- ok: se ve el sujeto (especifica) o el tipo de cosa o accion de la escena (generica).
+- generico: relleno que no muestra ni el sujeto ni el tipo de cosa de la escena (en una especifica: del tema, pero no es ESE sujeto).
+- equivocado: otra cosa, otro hecho, o un lugar u otro pais RECONOCIBLE (por un monumento, un cartel, un paisaje que no puede ser). Que no se pueda saber el lugar NO es "equivocado".
 - persona: es otra persona, o hay gente hablando o posando a camara.
-- epoca: escena historica con cosas claramente modernas, o al reves.
+- epoca: escena historica con algo VISIBLE claramente moderno (autos, ropa, carteles, edificios, color digital de hoy en una escena con gente u objetos), o al reves. Un paisaje, un bosque, una roca o lava sin nada moderno no tienen epoca: no los marques.
 - oscuro: muy oscuro, borroso, o una placa o pantalla de titulo.
 - marca_agua: marca de agua o logo grande.
 - ficcion: pelicula, actores, recreacion, animacion, CGI, videojuego o imagen hecha con IA. Solo material real.
@@ -450,6 +450,9 @@ export async function judgeScene(
     content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: (await readFile(thumb)).toString("base64") } });
   }
   content.push({ type: "text", text: shotContext(shot) });
+  // Un titulo cortado a la mitad de un emoji deja un surrogate suelto y la API
+  // rechaza el pedido entero ("not valid JSON"): la escena perdia candidatos.
+  for (const b of content) if (b.type === "text") b.text = b.text.toWellFormed();
   try {
     const message = await claudeJudge(client, { model, max_tokens: 10000, system: opts.ilustracion ? SYSTEM_ILUSTRACION : SYSTEM, messages: [{ role: "user", content }] });
     usage.input = (usage.input ?? 0) + message.usage.input_tokens;

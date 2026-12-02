@@ -251,12 +251,64 @@ export function mezclarCandidatos(
   for (let k = 0; out.length < max && filas.some((f) => f.length > k); k++) {
     const vuelta = filas.flatMap((f) => (f[k] ? [f[k]!] : [])).sort((a, b) => Number(b.type === quiere) - Number(a.type === quiere));
     for (const c of vuelta) {
-      if (out.length >= max || vistos.has(c.url)) continue;
+      const t = claveTitulo(c);
+      if (out.length >= max || vistos.has(c.url) || (t && vistos.has(t))) continue;
       vistos.add(c.url);
+      if (t) vistos.add(t);
       out.push(c);
     }
   }
   return out;
+}
+
+// La misma foto llega por Commons y por Openverse con URLs distintas pero con
+// el mismo titulo ("San Juan Parangaricutiro, iglesia 07"): se cuenta una vez.
+// Solo titulos de fotos con algo que los distinga (no "IMG_1234" ni videos de
+// YouTube, que comparten titulo entre tramos).
+export function claveTitulo(c: Pick<VisualCandidate, "title" | "provider" | "type">): string | null {
+  if (c.provider === "youtube" || !c.title) return null;
+  const t = c.title
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\.(jpe?g|png|tiff?|gif|webp)$/, "")
+    .replace(/^file:/, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (t.length < 10 || /^(img|dsc|dscn|p|pict|photo)\s?\d+$/.test(t)) return null;
+  return `t:${t}`;
+}
+
+// Busqueda de reserva, sin nombres ni fechas: "Nuevo San Juan forestry company"
+// pasa a "forestry company Mexico". Cae lo que nombra el lugar de la escena,
+// las fechas y los nombres propios (mayuscula despues de la primera palabra,
+// o la primera si la sigue otra con mayuscula). "" si no queda nada (una
+// persona con nombre no tiene reserva generica).
+export function consultaSinNombres(titulo: string, lugar?: string): string {
+  const norm = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const enLugar = new Set(norm(lugar ?? "").split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  const ws = palabras(limpiarTitulo(titulo));
+  const quedan = ws.filter((w, i) => {
+    if (/\d/.test(w) || enLugar.has(norm(w))) return false;
+    if (!/^\p{Lu}/u.test(w)) return true;
+    if (i > 0) return false;
+    return !(ws[1] && /^\p{Lu}/u.test(ws[1]));
+  });
+  if (!quedan.length) return "";
+  const pais = norm(lugar ?? "").split(",").pop()?.trim();
+  return [...quedan, ...(pais && pais.length > 2 && !quedan.some((w) => norm(w) === pais) ? [pais.replace(/^\p{Ll}/u, (x) => x.toUpperCase())] : [])].join(" ");
+}
+
+// Recorte de un material ya aprobado en otra escena: otra zona y otro
+// movimiento, para que no se note que es la misma imagen. Con caja, alrededor
+// del sujeto; sin caja, un tercio al costado. Un clip, ademas, otro momento.
+export function encuadreDeReuso(caja: Caja | undefined, vez: number, segundos?: number): { x: number; y: number; zoom: number; t?: number; motion: "zoom_in" | "zoom_out" | "pan_left" | "pan_right" | "push" } {
+  const motions = ["pan_left", "zoom_out", "pan_right", "zoom_in"] as const;
+  const motion = motions[vez % motions.length]!;
+  const zoom = 1.6;
+  const base = caja ? { x: caja.x + caja.ancho / 2, y: caja.y + caja.alto / 2 } : { x: vez % 2 ? 0.68 : 0.32, y: 0.45 };
+  const lim = (v: number) => Math.min(0.85, Math.max(0.15, v));
+  return { x: lim(base.x), y: lim(base.y), zoom, ...(segundos && segundos > 6 ? { t: Math.round(segundos * 0.55 * 100) / 100 } : {}), motion };
 }
 
 // ---------- Eleccion por puntaje ----------
@@ -289,7 +341,8 @@ const PIDE_GRAFICO = /\b(map|maps|diagram|satellite|chart|plan|landsat)\b/i;
 // marca de agua, la gente a camara y las contradicciones: eso va en el codigo).
 export function puntajeFinal(v: Pick<VeredictoEscena, "puntaje" | "texto" | "tipoImagen" | "logoCorner">, tituloVisual: string): number {
   let p = v.puntaje;
-  if (v.texto) p -= 20;
+  // GoMotion: el texto resta, no veta (un archivo de 1943 con su placa sirve).
+  if (v.texto) p -= 10;
   if (v.tipoImagen === "collage" || v.tipoImagen === "captura") p -= 25;
   if (["mapa", "diagrama", "satelite"].includes(v.tipoImagen) && !PIDE_GRAFICO.test(tituloVisual)) p -= 20;
   if (v.logoCorner) p -= 5;

@@ -20,6 +20,9 @@ import { runQaFinal, type QaDecision, type QaItem } from "./qaFinal.js";
 import {
   Descartes,
   RECHAZO_PROPIO,
+  claveTitulo,
+  consultaSinNombres,
+  encuadreDeReuso,
   escenasAfectadas,
   porcionesDe,
   puntajeFinal,
@@ -31,13 +34,20 @@ import {
 } from "./escenas.js";
 import type { DocumentalContext, Judge, ShotRow } from "./documentalPipeline.js";
 
-// RESOLUCION POR ESCENA (pedido del cliente, 30/11/2026). Reemplaza a la
-// busqueda por plano, al rescate y al fondo desenfocado:
+// RESOLUCION POR ESCENA (pedido del cliente, 30/11/2026 y 02/12/2026: que
+// fallen los menos planos posibles y la IA sea la ULTIMA opcion, pocas):
 //   1. todas las fuentes en paralelo con el titulo visual; hasta 10 candidatos
 //      mezclados y UN juicio con la narracion completa;
 //   2. si no alcanza, las alternativas (mismos nombres, fechas y lugares);
-//   3. si nada sirve, una ILUSTRACION con el estilo de la serie, juzgada;
-//   4. niebla solo si la generacion falla, contada como falla.
+//   3. reserva SIN nombres ("forestry company Mexico"), con stock, juzgada
+//      como generica (GoMotion: "una capsula" -> cualquier capsula);
+//   -- cuando todas pasaron por 1-3 (ya se sabe todo lo aprobado) --
+//   4. recorte de un material aprobado del mismo lugar, en otra escena no
+//      vecina: otra zona, otro movimiento; el juez lo mira;
+//   5. ILUSTRACION con el estilo de la serie, con tope por video
+//      (DOCUMENTAL_MAX_ILUSTRACIONES, 6): primero las especificas y las largas;
+//   6. rotulo sobre una imagen aprobada del lugar, desenfocada (falla);
+//   7. niebla solo si no hay ninguna imagen aprobada en todo el video.
 // Las tomas reparten el material aprobado; no buscan nada.
 
 const ESCENAS_A_LA_VEZ = envInt("DOCUMENTAL_SCENE_CONCURRENCY", 8);
@@ -49,6 +59,19 @@ const MAX_MATERIALES = 3;
 const YT_MAX_ESCENAS = envInt("DOCUMENTAL_YT_MAX_USES", 3);
 const YT_CORTO_SEGUNDOS = 90;
 const MOMENTO_SEPARACION = 20;
+const MAX_ILUSTRACIONES = envInt("DOCUMENTAL_MAX_ILUSTRACIONES", 6);
+// Un material aprobado se recorta para otra escena una sola vez, lejos (3+).
+const REUSO_DISTANCIA = 3;
+const REUSO_MAX_CANDIDATOS = 6;
+
+// Material real ya aprobado y en pantalla: la fuente de los recortes y del
+// fondo desenfocado del rotulo.
+export interface Aprobada {
+  escena: number;
+  lugar?: string;
+  orden: number;
+  m: Material;
+}
 
 export interface Material {
   cand: VisualCandidate;
@@ -76,7 +99,7 @@ export interface EscenaAudit {
   // Cada candidato rechazado, con el titulo de su archivo y la certeza del juez.
   rechazos: { fuente: string; id: string; titulo?: string; codigo: string; certeza?: string; motivo: string; puntaje: number }[];
   elegidos: { fuente: string; id: string; tipo: string; url: string; titulo?: string; puntaje: number; certeza: string; tipo_imagen: string; por_que: string; consulta: string }[];
-  resultado: "real" | "ilustracion" | "niebla" | "mapa" | "pendiente";
+  resultado: "real" | "recorte" | "ilustracion" | "rotulo" | "niebla" | "mapa" | "pendiente";
   ilustracion: boolean;
   intentos_ilustracion: string[];
   qa: string[];
@@ -104,7 +127,9 @@ export interface Resolucion {
   estilo: EstiloSerie | null;
   idioma: "es" | "en";
   limite: number;
-  ilustraciones: { generadas: number; aprobadas: number };
+  ilustraciones: { generadas: number; aprobadas: number; enCurso?: number };
+  aprobadas?: Aprobada[];
+  reusos?: Map<string, number>;
   // Guarda el detalle de las escenas apenas se resuelve cada una.
   guardarParcial?: () => Promise<void>;
 }
@@ -301,9 +326,11 @@ function reservar(r: Resolucion, e: EscenaEstado, c: VisualCandidate): boolean {
     return true;
   }
   const k = Descartes.clave(c);
-  if (r.usados.has(k) || r.usados.has(c.url)) return false;
+  const t = claveTitulo(c);
+  if (r.usados.has(k) || r.usados.has(c.url) || (t && r.usados.has(t))) return false;
   r.usados.add(k);
   r.usados.add(c.url);
+  if (t) r.usados.add(t);
   return true;
 }
 
@@ -369,9 +396,9 @@ function fuenteDe(c: VisualCandidate): string {
 }
 
 // Una ronda: buscar con esta consulta, juzgar y materializar lo aprobado.
-async function ronda(r: Resolucion, e: EscenaEstado, consulta: string, primera: boolean, duraciones: number[]): Promise<void> {
+async function ronda(r: Resolucion, e: EscenaEstado, consulta: string, primera: boolean, duraciones: number[], plan: EscenaPlan = e.plan): Promise<void> {
   const judge = r.judge!;
-  const b = await buscarEscena(e.plan, consulta, {
+  const b = await buscarEscena(plan, consulta, {
     primera,
     idioma: r.idioma,
     biblioteca: r.ctx.library,
@@ -382,7 +409,7 @@ async function ronda(r: Resolucion, e: EscenaEstado, consulta: string, primera: 
   const fila: EscenaAudit["rondas"][number] = { consulta, por_fuente: porFuente, al_juez: b.candidatos.length, aprobados: 0 };
   e.audit.rondas.push(fila);
   if (!b.candidatos.length) return;
-  const juzgar = () => judgeScene(judge.client, judge.model, juicioDe(r, e), e.plan, b.candidatos, judge.workDir, judge.usage).catch((err) => {
+  const juzgar = () => judgeScene(judge.client, judge.model, { ...juicioDe(r, e), especificidad: plan.especificidad }, plan, b.candidatos, judge.workDir, judge.usage).catch((err) => {
     console.warn(`[escena ${e.plan.numero}] el juez fallo: ${(err as Error).message}`);
     return null;
   });
@@ -426,6 +453,14 @@ async function ilustrar(r: Resolucion, e: EscenaEstado): Promise<Material | null
   const contexto = r.contextos.get(e.plan.numero);
   let corregir: string | undefined;
   for (let intento = 0; intento < 2; intento++) {
+    // Tope por video (barato): se reserva el lugar antes de generar, asi dos
+    // escenas en paralelo no lo pasan.
+    const il = r.ilustraciones;
+    if (il.aprobadas + (il.enCurso ?? 0) >= MAX_ILUSTRACIONES || il.generadas >= MAX_ILUSTRACIONES + 3) {
+      e.audit.intentos_ilustracion.push(`tope de ${MAX_ILUSTRACIONES} ilustraciones por video`);
+      return null;
+    }
+    il.enCurso = (il.enCurso ?? 0) + 1;
     try {
       const prompt = promptIlustracion(r.estilo, e.plan, { narracion: e.texto, anio: contexto?.anio, lugar: r.ctx.storyPlace, corregir });
       const cand = await generarIlustracion(prompt, e.plan, { userId: r.ctx.userId, jobId: r.ctx.jobId });
@@ -442,52 +477,119 @@ async function ilustrar(r: Resolucion, e: EscenaEstado): Promise<Material | null
       e.audit.intentos_ilustracion.push(`rechazada (${corregir ?? "sin veredicto"})`);
     } catch (err) {
       e.audit.intentos_ilustracion.push(`fallo (${(err as Error).message.slice(0, 120)})`);
+      // Sin saldo no hay segundo intento.
+      if (/402|insufficient/i.test((err as Error).message)) return null;
+    } finally {
+      il.enCurso = Math.max(0, (il.enCurso ?? 1) - 1);
     }
   }
   return null;
 }
 
-export async function resolverEscena(r: Resolucion, e: EscenaEstado, todas: ShotRow[], opts: { soloIlustracion?: boolean } = {}): Promise<void> {
+const normLugar = (s?: string) => (s ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(",")[0]!.trim();
+
+// Paso 4: recorte de un material aprobado del mismo lugar, en otra escena
+// lejana. El juez lo mira como generica (el tipo de cosa del lugar).
+async function intentarRecorte(r: Resolucion, e: EscenaEstado, duraciones: number[]): Promise<boolean> {
+  const judge = r.judge;
+  if (!judge || !r.aprobadas?.length) return false;
+  const reusos = (r.reusos ??= new Map());
+  const lugar = normLugar(e.plan.lugar);
+  const pool = r.aprobadas
+    .filter((a) => Math.abs(a.escena - e.plan.numero) >= REUSO_DISTANCIA && a.m.cand.type === "IMAGE" && !r.descartes.fuera(a.m.cand) && (reusos.get(a.m.cand.url) ?? 0) < 1)
+    .filter((a) => !lugar || normLugar(a.lugar) === lugar)
+    .slice(0, REUSO_MAX_CANDIDATOS);
+  if (!pool.length) return false;
+  const cands: VisualCandidate[] = pool.map((a) => ({ ...a.m.cand, crop: encuadreDeReuso(a.m.cand.caja, reusos.size), crop_of: a.orden }));
+  const plan: EscenaPlan = { ...e.plan, especificidad: "generica" };
+  const res = await judgeScene(judge.client, judge.model, { ...juicioDe(r, e), especificidad: "generica" }, plan, cands, judge.workDir, judge.usage).catch(() => null);
+  const v = res?.aprobados[0];
+  if (!v) {
+    e.audit.registro.push(`recorte: ${pool.length} materiales del lugar, ninguno aprobado`);
+    return false;
+  }
+  const a = pool[v.index]!;
+  if ((reusos.get(a.m.cand.url) ?? 0) >= 1) return false;
+  reusos.set(a.m.cand.url, 1);
+  e.materiales = [{ cand: cands[v.index]!, veredicto: v, consulta: `recorte de la escena ${a.escena}` }];
+  const reparto = repartirTomas(duraciones, durs(e.materiales));
+  if (!reparto) return false;
+  await cerrarConMaterial(r, e, duraciones, reparto, "recorte");
+  return true;
+}
+
+// Pasos 5-7: ilustracion (con tope), rotulo sobre una imagen del lugar
+// desenfocada, y niebla si no hay nada aprobado en todo el video.
+async function cerrarSinMaterial(r: Resolucion, e: EscenaEstado, duraciones: number[]): Promise<void> {
+  const ilu = await ilustrar(r, e);
+  if (ilu) {
+    e.materiales = [ilu];
+    const reparto = repartirTomas(duraciones, durs(e.materiales));
+    if (reparto) return cerrarConMaterial(r, e, duraciones, reparto, "ilustracion");
+  }
+  const lugar = normLugar(e.plan.lugar);
+  const fondo = (r.aprobadas ?? [])
+    .filter((a) => a.m.cand.type === "IMAGE" && !r.descartes.fuera(a.m.cand))
+    .sort((x, y) => Number(normLugar(y.lugar) === lugar) - Number(normLugar(x.lugar) === lugar) || Math.abs(x.escena - e.plan.numero) - Math.abs(y.escena - e.plan.numero))[0];
+  if (fondo) {
+    e.materiales = [{ cand: { ...fondo.m.cand, crop: { x: 0.5, y: 0.5, zoom: 1.15, blur: true }, crop_of: fondo.orden }, veredicto: fondo.m.veredicto, consulta: `fondo desenfocado de la escena ${fondo.escena}` }];
+    const reparto = repartirTomas(duraciones, durs(e.materiales));
+    if (reparto) return cerrarConMaterial(r, e, duraciones, reparto, "rotulo");
+  }
+  e.materiales = [];
+  e.intervalos = [];
+  e.audit.resultado = "niebla";
+  e.audit.ilustracion = false;
+  e.audit.elegidos = [];
+}
+
+// sinBusqueda: el QA ya no da mas vueltas, va directo al rescate.
+// final: si la busqueda no alcanza, rescata ya (QA); si no, la escena queda
+// "pendiente" para la segunda pasada de resolverTodas.
+export async function resolverEscena(r: Resolucion, e: EscenaEstado, todas: ShotRow[], opts: { sinBusqueda?: boolean; final?: boolean } = {}): Promise<void> {
   if (!e.tomas.length) return;
   const duraciones = duracionesEnPantalla(todas, e.tomas);
-  // Sin mas reintentos del QA no se usa nada que no haya visto: ilustracion.
-  e.materiales = opts.soloIlustracion ? [] : e.materiales.filter((m) => !r.descartes.fuera(m.cand) && m.cand.provider !== "ilustracion");
+  e.materiales = opts.sinBusqueda ? [] : e.materiales.filter((m) => !r.descartes.fuera(m.cand) && m.cand.provider !== "ilustracion" && !m.cand.crop_of);
   let reparto = repartirTomas(duraciones, durs(e.materiales));
-  if (!reparto && r.judge && !opts.soloIlustracion) {
+  if (!reparto && r.judge && !opts.sinBusqueda) {
     // Lo aprobado de una ronda alcanza; si no (o el clip es corto), la siguiente.
-    const consultas = [e.plan.tituloVisual, ...e.plan.alternativas];
-    for (const [i, q] of consultas.entries()) {
+    const reserva = consultaSinNombres(e.plan.tituloVisual, e.plan.lugar ?? r.ctx.storyPlace);
+    const consultas: { q: string; plan: EscenaPlan }[] = [
+      ...[e.plan.tituloVisual, ...e.plan.alternativas].map((q) => ({ q, plan: e.plan })),
+      ...(reserva && !e.plan.alternativas.includes(reserva) ? [{ q: reserva, plan: { ...e.plan, especificidad: "generica" as const } }] : []),
+    ];
+    for (const [i, { q, plan }] of consultas.entries()) {
       if (Date.now() > r.limite) {
         e.audit.registro.push("se paso el presupuesto de busqueda");
         break;
       }
-      await ronda(r, e, q, i === 0, duraciones);
+      await ronda(r, e, q, i === 0, duraciones, plan);
       reparto = repartirTomas(duraciones, durs(e.materiales));
       if (reparto) break;
     }
   }
   if (!reparto) {
-    // Nada (o clips que no alcanzan y ningun otro material): la ilustracion.
-    const ilu = await ilustrar(r, e);
-    if (ilu) {
-      e.materiales.push(ilu);
-      reparto = repartirTomas(duraciones, durs(e.materiales));
-    }
-  }
-  if (!reparto) {
     e.materiales = [];
     e.intervalos = [];
-    e.audit.resultado = "niebla";
-    e.audit.ilustracion = false;
-    e.audit.elegidos = [];
-    return;
+    if (!opts.final) return;
+    if (await intentarRecorte(r, e, duraciones)) return;
+    return cerrarSinMaterial(r, e, duraciones);
   }
+  return cerrarConMaterial(r, e, duraciones, reparto, "real");
+}
+
+async function cerrarConMaterial(r: Resolucion, e: EscenaEstado, duraciones: number[], reparto: Intervalo[], resultado: "real" | "recorte" | "ilustracion" | "rotulo"): Promise<void> {
   e.intervalos = reparto;
   // Solo lo que de verdad queda en pantalla.
   const usados = [...new Set(reparto.map((x) => x.material))];
   const enPantalla = usados.map((i) => e.materiales[i]!);
   e.audit.ilustracion = enPantalla.some((m) => m.cand.provider === "ilustracion");
-  e.audit.resultado = e.audit.ilustracion ? "ilustracion" : "real";
+  e.audit.resultado = resultado === "real" && e.audit.ilustracion ? "ilustracion" : resultado;
+  // Lo real y propio de la escena queda disponible para recortes y fondos.
+  if (resultado === "real") {
+    const lista = (r.aprobadas ??= []);
+    for (const m of enPantalla) if (m.cand.provider !== "ilustracion" && !m.cand.crop_of) lista.push({ escena: e.plan.numero, ...(e.plan.lugar ? { lugar: e.plan.lugar } : {}), orden: e.tomas[0]?.order ?? 0, m });
+  }
   e.audit.elegidos = enPantalla.map((m) => ({
     fuente: fuenteDe(m.cand),
     id: m.cand.external_id,
@@ -516,7 +618,7 @@ async function guardarEscena(r: Resolucion, e: EscenaEstado, duraciones: number[
         // Foto: si el juez marco al sujeto, un encuadre que lo contiene entero;
         // el MISMO en todas las tomas (un solo movimiento continuo).
         const encuadre = c.type === "IMAGE" && un && c.caja ? recorteDeSujeto(c.caja, 1.12) : null;
-        const crop = encuadre ?? (c.type === "VIDEO" && p.desdeMaterial > 0.05 ? { x: 0.5, y: 0.5, zoom: 1, t: Math.round(p.desdeMaterial * 100) / 100 } : null);
+        const crop = c.crop ?? encuadre ?? (c.type === "VIDEO" && p.desdeMaterial > 0.05 ? { x: 0.5, y: 0.5, zoom: 1, t: Math.round(p.desdeMaterial * 100) / 100 } : null);
         return {
           video_project_id: r.ctx.projectId,
           scene_id: row.id,
@@ -544,6 +646,8 @@ async function guardarEscena(r: Resolucion, e: EscenaEstado, duraciones: number[
             ...(m.segundos ? { source_duration_seconds: m.segundos } : {}),
             ...(c.video_seconds ? { video_seconds: c.video_seconds } : {}),
             ...(crop ? { crop } : {}),
+            ...(c.crop_of !== undefined ? { crop_of: c.crop_of } : {}),
+            ...(e.audit.resultado === "rotulo" ? { relleno: "rotulo" } : {}),
             ...(c.caja ? { caja: c.caja } : {}),
             tipo_imagen: c.tipo_imagen ?? m.veredicto.tipoImagen,
             ...(c.yt_start !== undefined ? { start_seconds: Math.round(c.yt_start), source_url_t: `${c.source_page}&t=${Math.round(c.yt_start)}s` } : {}),
@@ -579,12 +683,40 @@ export async function resolverTodas(r: Resolucion, estados: EscenaEstado[], toda
       e.audit.registro.push(`fallo: ${(err as Error).message.slice(0, 200)}`);
       if (e.audit.resultado === "pendiente") e.audit.resultado = "niebla";
     });
-    done += 1;
+    if (e.audit.resultado !== "pendiente") done += 1;
     await r.guardarParcial?.().catch((err) => console.warn(`[escena ${e.plan.numero}] no se pudo guardar el detalle: ${(err as Error).message}`));
-    const ok = e.audit.resultado;
-    console.log(`[escena ${e.plan.numero}] "${e.plan.tituloVisual}" (${e.plan.especificidad}): ${ok}${e.audit.elegidos.length ? ` <- ${e.audit.elegidos.map((x) => x.fuente).join(", ")}` : ""}`);
+    logEscena(e);
     await onProgress(done);
   });
+  // Segunda pasada: con todo lo aprobado a la vista. Primero los recortes
+  // (gratis), despues ilustraciones con tope (especificas y largas primero),
+  // y el resto, rotulo sobre fondo desenfocado.
+  const faltan = estados.filter((e) => e.audit.resultado === "pendiente" && e.tomas.length);
+  if (faltan.length) console.log(`[documental] ${r.ctx.projectId}: segunda pasada para ${faltan.length} escenas sin material (recorte, ilustracion con tope ${MAX_ILUSTRACIONES}, rotulo)`);
+  const pasada = async (e: EscenaEstado, paso: (e: EscenaEstado, d: number[]) => Promise<unknown>) => {
+    try {
+      await paso(e, duracionesEnPantalla(todas, e.tomas));
+    } catch (err) {
+      console.warn(`[escena ${e.plan.numero}] fallo en la segunda pasada: ${(err as Error).message}`);
+      e.audit.registro.push(`fallo en la segunda pasada: ${(err as Error).message.slice(0, 200)}`);
+    }
+  };
+  await mapWithConcurrency(faltan, 4, (e) => pasada(e, (x, d) => intentarRecorte(r, x, d)));
+  const sinRecorte = faltan
+    .filter((e) => e.audit.resultado === "pendiente")
+    .sort((a, b) => Number(b.plan.especificidad === "especifica") - Number(a.plan.especificidad === "especifica") || b.audit.fin - b.audit.inicio - (a.audit.fin - a.audit.inicio));
+  await mapWithConcurrency(sinRecorte, 2, (e) => pasada(e, (x, d) => cerrarSinMaterial(r, x, d)));
+  for (const e of faltan) {
+    if (e.audit.resultado === "pendiente") e.audit.resultado = "niebla";
+    done += 1;
+    logEscena(e);
+    await onProgress(done);
+  }
+  await r.guardarParcial?.().catch(() => undefined);
+}
+
+function logEscena(e: EscenaEstado): void {
+  console.log(`[escena ${e.plan.numero}] "${e.plan.tituloVisual}" (${e.plan.especificidad}): ${e.audit.resultado}${e.audit.elegidos.length ? ` <- ${e.audit.elegidos.map((x) => `${x.fuente}${x.consulta.startsWith("recorte") || x.consulta.startsWith("fondo") ? ` (${x.consulta})` : ""}`).join(", ")}` : ""}`);
 }
 
 // ---------- QA final ----------
@@ -597,7 +729,8 @@ export async function qaDeEscenas(r: Resolucion, estados: EscenaEstado[], todas:
   const todasDec: (QaDecision & { escena: number; url: string })[] = [];
   let rechazados = 0;
   let obras: { order: number; obra: string | null; sitio: boolean; text: string; escena?: number; titulo?: string }[] = [];
-  let pendientes = estados.filter((e) => e.audit.resultado === "real" || e.audit.resultado === "ilustracion");
+  const conImagen = (e: EscenaEstado) => e.audit.resultado === "real" || e.audit.resultado === "recorte" || e.audit.resultado === "ilustracion";
+  let pendientes = estados.filter(conImagen);
   for (let vuelta = 0; vuelta <= QA_REINTENTOS && pendientes.length; vuelta++) {
     const de = new Map<string, { e: EscenaEstado; m: Material }>();
     const items: QaItem[] = pendientes.flatMap((e) =>
@@ -649,13 +782,13 @@ export async function qaDeEscenas(r: Resolucion, estados: EscenaEstado[], todas:
     await mapWithConcurrency(rehacer, ESCENAS_A_LA_VEZ, async (e) => {
       await borrarTomas(e);
       e.intervalos = [];
-      // Sin mas reintentos: directo a la ilustracion.
-      await resolverEscena(r, e, todas, { soloIlustracion: vuelta === QA_REINTENTOS }).catch((err) => {
+      // Sin mas reintentos: directo al rescate (recorte, ilustracion, rotulo).
+      await resolverEscena(r, e, todas, { sinBusqueda: vuelta === QA_REINTENTOS, final: true }).catch((err) => {
         e.audit.registro.push(`fallo al rehacer: ${(err as Error).message.slice(0, 200)}`);
         e.audit.resultado = "niebla";
       });
     });
-    pendientes = rehacer.filter((e) => e.audit.resultado === "real" || e.audit.resultado === "ilustracion");
+    pendientes = rehacer.filter(conImagen);
   }
   return { decisiones: todasDec, rechazados };
 }

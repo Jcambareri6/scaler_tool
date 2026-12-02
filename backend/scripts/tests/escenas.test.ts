@@ -15,6 +15,9 @@ import { repeatedWorks } from "../../src/pipeline/qaFinal.js";
 import { cropOffset } from "../../src/pipeline/recorte.js";
 import {
   Descartes,
+  claveTitulo,
+  consultaSinNombres,
+  encuadreDeReuso,
   alternativasDe,
   aprobados,
   avisoIlustraciones,
@@ -161,7 +164,7 @@ const unidades = (n: number, seg = 0.5): Phrase[] => Array.from({ length: n }, (
   assert.equal(aprobados([v(0, "generico", 35, "seguro")], gen, foto).length, 0);
   assert.equal(aprobados([v(0, "ok", 45, "seguro")], esp, foto).length, 0, "en una especifica sigue el minimo de 50");
   // Texto, collages y capturas restan puntos; el mejor puntaje gana.
-  assert.equal(puntajeFinal({ puntaje: 80, texto: true, tipoImagen: "foto" }, "x"), 60);
+  assert.equal(puntajeFinal({ puntaje: 80, texto: true, tipoImagen: "foto" }, "x"), 70, "el texto resta 10, no veta");
   assert.equal(puntajeFinal({ puntaje: 80, texto: false, tipoImagen: "collage" }, "x"), 55);
   assert.equal(puntajeFinal({ puntaje: 80, texto: false, tipoImagen: "satelite" }, "Michoacan forest"), 60);
   assert.equal(puntajeFinal({ puntaje: 80, texto: false, tipoImagen: "satelite" }, "Michoacan satellite view"), 80, "si la escena pide el mapa, no resta");
@@ -356,4 +359,19 @@ const unidades = (n: number, seg = 0.5): Phrase[] => Array.from({ length: n }, (
 assert.deepEqual(storyboardCell({ rows: 5, columns: 5, fps: 0.5 }, 62), { fragment: 1, row: 1, col: 1 });
 assert.deepEqual(storyboardCell({ rows: 5, columns: 5, fps: 0.5 }, 0), { fragment: 0, row: 0, col: 0 });
 console.log("storyboard OK");
+// ---------- 11. Reserva sin nombres, misma foto por dos fuentes, recortes ----------
+assert.equal(consultaSinNombres("Nuevo San Juan forestry company", "Nuevo San Juan Parangaricutiro, Michoacán, México"), "forestry company Mexico");
+assert.equal(consultaSinNombres("Logging trucks Michoacan 1970s", "Michoacán, México"), "Logging trucks Mexico");
+assert.equal(consultaSinNombres("San Juan Parangaricutiro procession 1944", "San Juan Parangaricutiro, Michoacán, México"), "procession Mexico");
+assert.equal(consultaSinNombres("Paricutin lava field", "Paricutín, Michoacán, México"), "lava field Mexico");
+assert.equal(consultaSinNombres("Dionisio Pulido Paricutin 1943", "Paricutín, Michoacán, México"), "", "una persona con nombre no tiene reserva generica");
+const foto = (provider: string, title: string): VisualCandidate => ({ provider, external_id: provider + title, type: "IMAGE", url: "https://x/" + provider + "/" + title, license: "CC BY", source_page: "", query: "q", title });
+assert.equal(claveTitulo(foto("commons", "San Juan Parangaricutiro, iglesia 07.jpg")), claveTitulo(foto("openverse", "San Juan Parangaricutiro, iglesia 07")));
+assert.equal(claveTitulo(foto("commons", "IMG_1234.jpg")), null, "un nombre de camara no identifica");
+const mix2 = mezclarCandidatos({ commons: [foto("commons", "San Juan Parangaricutiro, iglesia 07.jpg")], openverse: [foto("openverse", "San Juan Parangaricutiro, iglesia 07"), foto("openverse", "Paricutin 4")] }, { especificidad: "especifica", tipoPreferido: "imagen" });
+assert.equal(mix2.length, 2, "la misma foto por Commons y Openverse entra una vez");
+const r0 = encuadreDeReuso({ x: 0.1, y: 0.2, ancho: 0.2, alto: 0.2 }, 0);
+assert.ok(r0.zoom >= 1.5 && r0.x >= 0.15 && r0.y >= 0.15, "el recorte se acerca y no se sale del cuadro");
+assert.notEqual(encuadreDeReuso(undefined, 0).motion, encuadreDeReuso(undefined, 1).motion, "cada recorte con otro movimiento");
+console.log("reserva y recortes OK");
 process.exit(0);

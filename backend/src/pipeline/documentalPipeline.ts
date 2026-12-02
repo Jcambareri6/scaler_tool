@@ -890,7 +890,7 @@ export async function runDocumentalMontaje(ctx: DocumentalContext): Promise<void
       for (const row of mapas) await persistTextura(ctx, row, tex, { reason: "plano de mapa del plan: el mapa tapa la textura", source: "mapa_plan" });
       for (const e of nieblas) {
         e.audit.resultado = "niebla";
-        for (const row of e.tomas) await persistTextura(ctx, row, tex, { reason: "sin imagen real y la ilustracion fallo", source: "niebla" });
+        for (const row of e.tomas) await persistTextura(ctx, row, tex, { reason: "sin imagen real, sin recorte, sin ilustracion y sin ninguna imagen aprobada en el video", source: "niebla" });
       }
     }
     // Fotos sobre papel: solo las que cubren una sola toma.
@@ -945,7 +945,7 @@ export async function runDocumentalMontaje(ctx: DocumentalContext): Promise<void
   const cuenta = (x: EscenaEstado["audit"]["resultado"]) => estados.filter((e) => e.audit.resultado === x).length;
   const porFuente: Record<string, number> = {};
   for (const e of estados) for (const x of e.audit.elegidos) porFuente[x.fuente] = (porFuente[x.fuente] ?? 0) + 1;
-  console.log(`[documental] ${ctx.projectId}: escenas -> reales ${cuenta("real")}, ilustracion ${cuenta("ilustracion")}, niebla ${cuenta("niebla")}, mapa ${cuenta("mapa")}; materiales por fuente ${JSON.stringify(porFuente)}`);
+  console.log(`[documental] ${ctx.projectId}: escenas -> reales ${cuenta("real")}, recorte ${cuenta("recorte")}, ilustracion ${cuenta("ilustracion")}, rotulo ${cuenta("rotulo")}, niebla ${cuenta("niebla")}, mapa ${cuenta("mapa")}; materiales por fuente ${JSON.stringify(porFuente)}`);
   const summary = {
     style: style.id,
     source: plan.source,
